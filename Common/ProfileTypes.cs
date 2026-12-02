@@ -15,6 +15,7 @@ public interface IMemoryAccessor
 	bool TryReadBytes(ulong address, int length, out byte[] buffer);
 	string ReadString(ulong address, int maxBytes, bool isAbsolute = true, Encoding encoding = null, bool stopAtNull = true);
 	ulong GetPointer64(ulong baseAddress, uint[] offsets, bool isAbsolute = true);
+	ulong FindSignatureAddress(string signature);
 }
 
 public static class JsonHelper
