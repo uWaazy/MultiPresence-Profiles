@@ -580,7 +580,7 @@ public static class Pes2021Provider
 			if (gameMode == 19)
 			{
 				string mlMenu = "In Master League";
-				string coach = ReadMlCoachName(mem, ownerPtr, blkPtr);
+				string coach = ReadMlCoachName(mem, ownerPtr, blkPtr, isCap);
 				snap.Details = null;
 				snap.LargeImageText = null;
 				snap.State = mlMenu;
@@ -652,53 +652,101 @@ public static class Pes2021Provider
 		}
 	}
 
+	private static bool IsCalendarYearRid(ushort rid)
+	{
+		if (rid == 0 || rid == 65535) return false;
+		int b = rid % 1024;
+		if (rid == 29 || rid == 68 || rid == 67 || rid == 199 || rid == 120 || rid == 31
+			|| rid == 164 || rid == 127 || rid == 132 || rid == 217 || rid == 228 || rid == 229
+			|| (rid >= 201 && rid <= 235)
+			|| rid == 8 || rid == 9 || rid == 10 || b == 8 || b == 9
+			|| rid == 15 || rid == 16 || b == 15
+			|| rid == 97 || rid == 30 || rid == 59 || rid == 92
+			|| b == 120 || b == 164 || b == 127)
+		{
+			return true;
+		}
+		return false;
+	}
+
+	private static bool IsSplitYearRid(ushort rid)
+	{
+		if (rid == 0 || rid == 65535) return false;
+		int b = rid % 1024;
+		if (rid == 2 || rid == 3 || rid == 4 || b == 2 || b == 3
+			|| rid == 5 || rid == 6 || b == 5 || rid == 7
+			|| (rid >= 17 && rid <= 28) || rid == 50 || rid == 53
+			|| (rid >= 79 && rid <= 91) || rid == 95)
+		{
+			return true;
+		}
+		return false;
+	}
+
 	private static string ReadCareerSeason(IMemoryAccessor mem, ulong blkPtr, ulong dateOff)
 	{
 		if (blkPtr < 0x10000) return "";
 		ushort year = mem.Read<ushort>(blkPtr + dateOff + 8, true);
 		byte month = mem.Read<byte>(blkPtr + dateOff + 10, true);
 		if (year < 1990 || year > 2150 || month < 1 || month > 12) return "";
+
+		if (mem.TryReadBytes(blkPtr + dateOff + 0x14, 365 * 16, out byte[] daysBuf) && daysBuf != null && daysBuf.Length == 365 * 16)
+		{
+			int calHits = 0;
+			int splitHits = 0;
+			for (int d = 0; d < 365; d++)
+			{
+				int off = d * 16 + 2;
+				ushort rid = (ushort)(daysBuf[off] | (daysBuf[off + 1] << 8));
+				if (IsCalendarYearRid(rid)) calHits++;
+				else if (IsSplitYearRid(rid)) splitHits++;
+			}
+			if (calHits > 0 && calHits >= splitHits)
+			{
+				return year.ToString();
+			}
+		}
+
 		return month >= 7
 			? $"{year}/{(year + 1) % 100:00}"
 			: $"{year - 1}/{year % 100:00}";
 	}
 
-	private static string ReadMlCoachName(IMemoryAccessor mem, ulong ctxPtr, ulong blkPtr)
+	private static string ReadMlCoachName(IMemoryAccessor mem, ulong ctxPtr, ulong blkPtr, bool isCap)
 	{
 		if (ctxPtr < 0x10000 || blkPtr < 0x10000)
 		{
 			return null;
 		}
 
-		int careerType = mem.Read<int>(blkPtr + 0x183789C, true);
-		if (careerType != 2)
+		if (!isCap)
 		{
-			return null;
-		}
-
-		ushort mgrIdx = mem.Read<ushort>(blkPtr + 0x182D388, true);
-		ulong mgrAddr = mgrIdx > 0x514 ? blkPtr + 0xD0BA90 : blkPtr + 0xC4CA0C + (ulong)mgrIdx * 0x258;
-		uint flags = mem.Read<uint>(mgrAddr + 0x38, true);
-
-		if ((flags & 0x7F) == 0x63)
-		{
-			ulong cap = mem.Read<ulong>(ctxPtr + 0xB8 + 0x18, true);
-			ulong strAddr = cap >= 16 ? mem.Read<ulong>(ctxPtr + 0xB8, true) : ctxPtr + 0xB8;
-			if (strAddr >= 0x10000)
+			int careerType = mem.Read<int>(blkPtr + 0x183789C, true);
+			if (careerType == 2)
 			{
-				string customName = mem.ReadString(strAddr, 64, true);
-				if (!string.IsNullOrWhiteSpace(customName))
+				ushort mgrIdx = mem.Read<ushort>(blkPtr + 0x182D388, true);
+				ulong mgrAddr = mgrIdx > 0x514 ? blkPtr + 0xD0BA90 : blkPtr + 0xC4CA0C + (ulong)mgrIdx * 0x258;
+				uint flags = mem.Read<uint>(mgrAddr + 0x38, true);
+
+				if ((flags & 0x7F) != 0x63)
 				{
-					return customName.Trim();
+					string presetName = mem.ReadString(mgrAddr + 8, 64, true);
+					if (!string.IsNullOrWhiteSpace(presetName))
+					{
+						return presetName.Trim();
+					}
 				}
 			}
 		}
-		else
+
+		ulong cap = mem.Read<ulong>(ctxPtr + 0xB8 + 0x18, true);
+		ulong strAddr = cap >= 16 ? mem.Read<ulong>(ctxPtr + 0xB8, true) : ctxPtr + 0xB8;
+		if (strAddr >= 0x10000)
 		{
-			string presetName = mem.ReadString(mgrAddr + 8, 64, true);
-			if (!string.IsNullOrWhiteSpace(presetName))
+			string customName = mem.ReadString(strAddr, 64, true);
+			if (!string.IsNullOrWhiteSpace(customName))
 			{
-				return presetName.Trim();
+				return customName.Trim();
 			}
 		}
 

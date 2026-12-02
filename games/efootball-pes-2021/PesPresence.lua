@@ -73,39 +73,88 @@ local COMP_META = {
     friendly    = { name = "Friendly" },
 }
 
-local COMP_TID_MAP = {
-    [1] = "cwc", [47] = "cwc", [48] = "cwc", [145] = "cwc", [146] = "cwc",
-    [2] = "ucl", [3] = "ucl", [4] = "ucl",
-    [1026] = "ucl", [2050] = "ucl", [3074] = "ucl", [4098] = "ucl", [5122] = "ucl", [6146] = "ucl", [7170] = "ucl", [8194] = "ucl",
-    [1027] = "ucl", [2051] = "ucl", [3075] = "ucl", [4099] = "ucl", [5123] = "ucl", [6147] = "ucl", [7171] = "ucl", [8195] = "ucl",
-    [5] = "uel", [6] = "uel",
-    [1029] = "uel", [2053] = "uel", [3077] = "uel", [4101] = "uel", [5125] = "uel", [6149] = "uel", [7173] = "uel", [8197] = "uel", [9221] = "uel",
-    [7] = "usc",
-    [8] = "lib", [9] = "lib", [10] = "lib",
-    [1032] = "lib", [2056] = "lib", [3080] = "lib", [4104] = "lib", [5128] = "lib", [6152] = "lib", [7176] = "lib", [8200] = "lib",
-    [1033] = "lib", [2057] = "lib", [3081] = "lib", [4105] = "lib", [5129] = "lib", [6153] = "lib", [7177] = "lib", [8201] = "lib",
-    [11] = "suda", [12] = "suda",
-    [1035] = "suda", [2059] = "suda", [3083] = "suda", [4107] = "suda", [5131] = "suda", [6155] = "suda", [7179] = "suda", [8203] = "suda",
-    [3087] = "suda", [1039] = "suda", [2063] = "suda", [4111] = "suda", [5135] = "suda", [6159] = "suda", [7183] = "suda", [8207] = "suda",
-    [13] = "recopa", [14] = "recopa",
-    [15] = "acl", [16] = "acl", [1040] = "acl", [2064] = "acl", [3088] = "acl",
-    [17] = "epl", [79] = "efl", [83] = "efl", [23] = "facup", [86] = "facup",
-    [18] = "seriea", [82] = "serieb", [85] = "serieb", [24] = "coppaitalia", [87] = "coppaitalia",
-    [19] = "laliga", [80] = "laliga2", [84] = "laliga2", [25] = "cdr", [88] = "cdr",
-    [20] = "ligue1", [81] = "ligue2", [26] = "cdf", [89] = "cdf",
-    [21] = "eredivisie", [27] = "knvb", [90] = "knvb",
-    [22] = "ligapt", [28] = "tacapt", [91] = "tacapt",
-    [50] = "bundesliga", [51] = "dfb", [52] = "dfb", [53] = "dfb",
-    [29] = "br_a", [2077] = "br_a",
-    [163] = "br_b", [68] = "br_b",
-    [67] = "br_c", [54] = "br_c",
-    [120] = "br_d", [165] = "br_d",
-    [31] = "cdb", [1055] = "cdb",
-    [30] = "arg_lpf", [49] = "arg_cup",
-    [127] = "cverde", [128] = "ne", [129] = "supercopa", [130] = "paulistao", [131] = "est",
-    [33] = "wc", [34] = "wc", [35] = "wc", [36] = "euro", [37] = "ca", [38] = "wc",
-    [65535] = "friendly",
+local ESTADUAIS_MAP = {
+    [201] = "Campeonato Alagoano",
+    [202] = "Campeonato Amazonense",
+    [203] = "Campeonato Baiano",
+    [204] = "Campeonato Brasiliense",
+    [205] = "Campeonato Carioca",
+    [206] = "Campeonato Catarinense",
+    [207] = "Campeonato Cearense",
+    [208] = "Campeonato Gaúcho",
+    [209] = "Campeonato Goiano",
+    [210] = "Campeonato Maranhense",
+    [211] = "Campeonato Mato-Grossense",
+    [212] = "Campeonato Mineiro",
+    [213] = "Campeonato Paraense",
+    [214] = "Campeonato Paraibano",
+    [215] = "Campeonato Paranaense",
+    [216] = "Campeonato Pernambucano",
+    [217] = "Paulistão",
+    [218] = "Campeonato Piauiense",
+    [219] = "Campeonato Potiguar",
+    [220] = "Campeonato Sergipano",
+    [228] = "Paulistão",
+    [229] = "Paulistão A2",
+    [230] = "Catarinense B",
 }
+
+local function resolve_competition(tid, rid)
+    local id = tid or 0
+    local r = rid or 0
+    local b_id = id % 1024
+    local b_r = r % 1024
+
+    if id == 65535 and r == 0 then return "friendly", COMP_META.friendly.name end
+    if id == 217 or id == 228 or r == 217 or r == 228 then return "paulistao", COMP_META.paulistao.name end
+    if id == 229 or r == 229 then return "est", "Paulistão A2" end
+    if id == 29 or id == 2077 or r == 29 then return "br_a", COMP_META.br_a.name end
+    if id == 163 or id == 68 or r == 68 then return "br_b", COMP_META.br_b.name end
+    if id == 67 or id == 54 or id == 199 or id == 1223 or id == 2247 or r == 67 or r == 199 then return "br_c", COMP_META.br_c.name end
+    if id == 120 or id == 165 or (id >= 1144 and id <= 16504 and b_id == 120) or b_r == 120 then return "br_d", COMP_META.br_d.name end
+    if id == 31 or id == 1055 or r == 31 then return "cdb", COMP_META.cdb.name end
+    if id == 164 or id == 238 or (id >= 1188 and id <= 4260 and b_id == 164) or b_r == 164 then return "ne", COMP_META.ne.name end
+    if id == 127 or id == 239 or b_r == 127 then return "cverde", COMP_META.cverde.name end
+    if id == 132 or r == 132 then return "supercopa", COMP_META.supercopa.name end
+    if id == 34 or id == 35 or id == 64 or b_id == 34 or b_r == 34 then return "wc", COMP_META.wc.name end
+    if id == 1 or id == 47 or id == 48 or id == 145 or id == 146 or b_id == 145 or b_id == 47 or b_r == 145 or b_r == 47 then return "cwc", COMP_META.cwc.name end
+    if id == 41 or id == 42 or b_id == 41 or b_r == 41 then return "euro", COMP_META.euro.name end
+    if id == 43 or id == 104 or b_id == 104 or b_r == 104 or r == 43 then return "ca", COMP_META.ca.name end
+
+    local est_id = ESTADUAIS_MAP[id] and id or (ESTADUAIS_MAP[r] and r or nil)
+    if est_id then return "est", ESTADUAIS_MAP[est_id] end
+    if (id >= 201 and id <= 235) or (r >= 201 and r <= 235) then return "est", COMP_META.est.name end
+
+    if id == 8 or id == 9 or id == 10 or b_id == 8 or b_id == 9 or b_r == 8 or b_r == 9 or r == 10 then return "lib", COMP_META.lib.name end
+    if id == 15 or id == 16 or b_id == 15 or b_r == 15 or r == 16 then return "suda", COMP_META.suda.name end
+    if id == 97 or r == 97 then return "recopa", COMP_META.recopa.name end
+    if id == 30 or r == 30 then return "arg_lpf", COMP_META.arg_lpf.name end
+    if id == 59 or id == 92 or r == 59 or r == 92 then return "arg_cup", COMP_META.arg_cup.name end
+    if id == 2 or id == 3 or id == 4 or b_id == 2 or b_id == 3 or b_r == 2 or b_r == 3 or r == 4 then return "ucl", COMP_META.ucl.name end
+    if id == 5 or id == 6 or b_id == 5 or b_r == 5 or r == 6 then return "uel", COMP_META.uel.name end
+    if id == 7 or r == 7 then return "usc", COMP_META.usc.name end
+    if id == 17 or id == 86 or r == 17 then return "epl", COMP_META.epl.name end
+    if id == 79 or id == 83 or r == 79 or r == 83 then return "efl", COMP_META.efl.name end
+    if id == 23 or r == 23 then return "facup", COMP_META.facup.name end
+    if id == 19 or id == 87 or r == 19 then return "laliga", COMP_META.laliga.name end
+    if id == 80 or id == 84 or r == 80 or r == 84 then return "laliga2", COMP_META.laliga2.name end
+    if id == 25 or r == 25 then return "cdr", COMP_META.cdr.name end
+    if id == 18 or id == 89 or r == 18 then return "seriea", COMP_META.seriea.name end
+    if id == 82 or id == 85 or r == 82 or r == 85 then return "serieb", COMP_META.serieb.name end
+    if id == 24 or r == 24 then return "coppaitalia", COMP_META.coppaitalia.name end
+    if id == 50 or id == 95 or r == 50 then return "bundesliga", COMP_META.bundesliga.name end
+    if id == 53 or r == 53 then return "dfb", COMP_META.dfb.name end
+    if id == 20 or id == 88 or r == 20 then return "ligue1", COMP_META.ligue1.name end
+    if id == 81 or r == 81 then return "ligue2", COMP_META.ligue2.name end
+    if id == 26 or r == 26 then return "cdf", COMP_META.cdf.name end
+    if id == 21 or id == 90 or r == 21 then return "eredivisie", COMP_META.eredivisie.name end
+    if id == 27 or r == 27 then return "knvb", COMP_META.knvb.name end
+    if id == 22 or id == 91 or r == 22 then return "ligapt", COMP_META.ligapt.name end
+    if id == 28 or r == 28 then return "tacapt", COMP_META.tacapt.name end
+    if id == 55 or b_id == 55 or b_r == 55 then return "acl", COMP_META.acl.name end
+
+    return "", ""
+end
 
 local GAME_MODE_MAP = {
     [0]  = "menu", [1]  = "menu", [2]  = "online", [3]  = "friendly",
@@ -553,7 +602,10 @@ local function read_career_season(blk, comp_key)
     local mo = db:byte(3)
     if y < 1990 or y > 2150 or mo < 1 or mo > 12 then return "" end
 
-    local effective_key = (comp_key and comp_key ~= "") and comp_key or (S.standings_root_tid and COMP_TID_MAP[S.standings_root_tid] or "")
+    local effective_key = (comp_key and comp_key ~= "") and comp_key or ""
+    if effective_key == "" and S.standings_root_tid and S.standings_root_tid > 0 then
+        effective_key = resolve_competition(0, S.standings_root_tid)
+    end
     if CALENDAR_YEAR_COMPS[effective_key] then
         return tostring(y)
     end
@@ -594,37 +646,70 @@ local function detect_bal_player_from_memory(blk)
     return "", -1, 0
 end
 
+local function read_sso_string(addr)
+    local sso = read_bytes(addr, 32)
+    if not sso then return "" end
+    local cap = tonumber(memory.unpack("u64", sso:sub(25, 32)))
+    if cap and cap >= 16 and cap < 4096 then
+        local str_ptr = tonumber(memory.unpack("u64", sso:sub(1, 8)))
+        if str_ptr and str_ptr >= 0x10000 then
+            return clean_str(read_bytes(str_ptr, 64))
+        end
+    elseif cap and cap > 0 and cap < 16 then
+        return clean_str(sso:sub(1, 16))
+    end
+    return ""
+end
+
 local function detect_ml_coach_from_memory(ctx, blk)
     if not ctx or not blk then return "" end
     local career_type = read_u32(blk + 0x183789c)
-    if career_type == 2 then
-        local mgr_idx = read_u16(blk + 0x182d388)
-        if mgr_idx then
-            local mgr = (mgr_idx > 0x514) and (blk + 0xd0ba90) or (blk + 0xc4ca0c + mgr_idx * 0x258)
-            local flags = read_u32(mgr + 0x38)
-            if flags and (flags % 128) == 0x63 then
-                local sso = read_bytes(ctx + 0xb8, 32)
-                if sso then
-                    local cap = tonumber(memory.unpack("u64", sso:sub(25, 32)))
-                    if cap and cap >= 16 then
-                        local str_ptr = tonumber(memory.unpack("u64", sso:sub(1, 8)))
-                        if str_ptr and str_ptr >= 0x10000 then
-                            local name = clean_str(read_bytes(str_ptr, 64))
-                            if name ~= "" then return name end
+    local mgr_idx = read_u16(blk + 0x182d388)
+    local mgr_id = read_u32(blk + 0x182d38c)
+    local mgr = nil
+
+    if mgr_idx then
+        if career_type == 2 then
+            mgr = (mgr_idx > 0x514) and (blk + 0xd0ba90) or (blk + 0xc4ca0c + mgr_idx * 0x258)
+        else
+            local nmgr = read_u32(blk + 0xd0bcf0) or 0
+            if nmgr > 0 and nmgr <= 2000 then
+                local stride = 0x258
+                local chunk_n = 200
+                for start_i = 0, nmgr - 1, chunk_n do
+                    local cnt = math.min(chunk_n, nmgr - start_i)
+                    local buf = read_bytes(blk + 0xc4ca0c + start_i * stride, cnt * stride)
+                    if not buf then break end
+                    for j = 0, cnt - 1 do
+                        local o = j * stride + 1
+                        if u16_le(buf, o) == mgr_idx and (not mgr_id or mgr_id == 0 or u32_le(buf, o + 4) == mgr_id) then
+                            mgr = blk + 0xc4ca0c + (start_i + j) * stride
+                            break
                         end
-                    else
-                        local name = clean_str(sso:sub(1, 16))
-                        if name ~= "" then return name end
                     end
+                    if mgr then break end
                 end
-            else
-                local name = clean_str(read_bytes(mgr + 8, 64))
-                if name ~= "" then return name end
+            end
+            if not mgr then
+                mgr = (mgr_idx > 0x514) and (blk + 0xd0ba90) or (blk + 0xc4ca0c + mgr_idx * 0x258)
             end
         end
     end
 
-    local ml_raw = read_u32(blk + 0x182d398)
+    if mgr then
+        local flags = read_u32(mgr + 0x38)
+        if flags and (flags % 128) == 0x63 then
+            local name = read_sso_string(ctx + 0xb8)
+            if name ~= "" then return name end
+        end
+        local name = clean_str(read_bytes(mgr + 8, 64))
+        if name ~= "" then return name end
+    end
+
+    local custom_name = read_sso_string(ctx + 0xb8)
+    if custom_name ~= "" then return custom_name end
+
+    local ml_raw = read_u32(blk + 0x182d390)
     local ml_tid = team_id_from_raw(ml_raw)
     if ml_tid and coach_map[ml_tid] then
         return coach_map[ml_tid]
@@ -636,7 +721,7 @@ local function get_user_career_club_info(ctx, blk, mode_key, in_match)
     if not blk then return "", "", 0 end
     local club_raw = 0
     if mode_key == "ml" then
-        club_raw = read_u32(blk + 0x182d398) or 0
+        club_raw = read_u32(blk + 0x182d390) or 0
     elseif mode_key == "bal" then
         club_raw = S.detected_bal_club or 0
     else
@@ -959,15 +1044,6 @@ local function update_presence_state(ctx)
         elseif minfo == 51 then stage_key = "quarter"; stage_txt = "Quartas: "
         elseif minfo == 50 then stage_key = "r16"; stage_txt = "Oitavas: " end
 
-        local comp_key = COMP_TID_MAP[tid] or ""
-        local comp_name = (comp_key ~= "" and COMP_META[comp_key]) and COMP_META[comp_key].name or ""
-        if comp_name == "" then
-            if mode_key == "cup" then comp_key = "cup"; comp_name = "Modo Copa"
-            elseif mode_key == "league" then comp_key = "league"; comp_name = "Modo Liga"
-            elseif tid ~= 65535 then comp_key = "comp"; comp_name = "Campeonato"
-            else comp_key = "friendly"; comp_name = "Amistoso" end
-        end
-
         local hs = stats.home_score or 0
         local as = stats.away_score or 0
         local pk_h = stats.pk_home_score or 0
@@ -982,6 +1058,13 @@ local function update_presence_state(ctx)
         end
 
         local hp, ap, up, rnum = compute_standings_snapshot(blk, user_tid, S.last_home_id, S.last_away_id, hs, as, true)
+        local comp_key, comp_name = resolve_competition(tid, S.standings_root_tid or 0)
+        if comp_name == "" then
+            if mode_key == "cup" then comp_key = "cup"; comp_name = "Modo Copa"
+            elseif mode_key == "league" then comp_key = "league"; comp_name = "Modo Liga"
+            elseif tid ~= 65535 then comp_key = "comp"; comp_name = "Campeonato"
+            else comp_key = "friendly"; comp_name = "Amistoso" end
+        end
         local season = read_career_season(blk, comp_key)
 
         write_presence({
