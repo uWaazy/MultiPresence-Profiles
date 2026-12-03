@@ -1,4 +1,4 @@
--- PesPresence.lua v2.0.0
+-- PlayPresence.lua v2.0.0
 -- Universal Real-Time Rich Presence bridge for eFootball PES 2021 & SP Football Life (Sider 7)
 -- Exports live match scores, clock, match state, 25+ competitions, live standings, stadium,
 -- season, BAL player position, and Master League manager to pes_rpc.json
@@ -217,7 +217,10 @@ local S = {
     standings_cache_key = "",
     standings_pos = {},
     standings_round = 0,
+    standings_root_tid = 0,
     standings_is_league = false,
+    cal_season_cache_key = "",
+    cal_is_single_year = nil,
 }
 
 local function clean_str(s)
@@ -509,10 +512,10 @@ local function load_career_team_names_from_ram(blk)
         local count = math.floor(#chunk / TEAM_REC_SIZE)
         for i = 0, count - 1 do
             local base_off = i * TEAM_REC_SIZE + 1
-            local raw_id = u32_le(chunk, base_off + 8)
+            local raw_id = u32_le(chunk, base_off)
             local tid = team_id_from_raw(raw_id)
             if tid then
-                local nm = clean_str(chunk:sub(base_off + 0x13c, base_off + 0x13c + 69))
+                local nm = clean_str(chunk:sub(base_off + 4, base_off + 4 + 71))
                 if #nm >= 2 then
                     team_map[tid] = clean_team_display_name(nm)
                 end
@@ -559,30 +562,32 @@ local function is_national_team_struct(team_addr)
     return false
 end
 
+local function get_team_full_from_struct(team_addr)
+    if not team_addr then return "" end
+    return clean_team_display_name(clean_str(read_bytes(team_addr + 0x04, 72)))
+end
+
 local function get_team_abbr_from_struct(team_addr)
     if not team_addr then return "" end
+    local direct = clean_str(read_bytes(team_addr + 0x4a, 8))
+    if direct:match("^[A-Z0-9][A-Z0-9][A-Z0-9]$") then return direct end
     if S.team_abbr_offset then
         local s = clean_str(read_bytes(team_addr + S.team_abbr_offset, 8))
         if s:match("^[A-Z0-9][A-Z0-9][A-Z0-9]$") then return s end
     end
-    local buf = read_bytes(team_addr + 0x180, 0xb0)
+    local buf = read_bytes(team_addr + 0x48, 0x1e8)
     if buf and #buf >= 8 then
         for i = 2, #buf - 4 do
             if buf:byte(i - 1) == 0 and buf:byte(i + 3) == 0 then
                 local cand = buf:sub(i, i + 2)
                 if cand:match("^[A-Z0-9][A-Z0-9][A-Z0-9]$") then
-                    S.team_abbr_offset = 0x180 + (i - 1)
+                    S.team_abbr_offset = 0x48 + (i - 1)
                     return cand
                 end
             end
         end
     end
-    return clean_team_display_name(clean_str(read_bytes(team_addr + 0x13c, 0x46)))
-end
-
-local function get_team_full_from_struct(team_addr)
-    if not team_addr then return "" end
-    return clean_team_display_name(clean_str(read_bytes(team_addr + 0x13c, 0x46)))
+    return get_team_full_from_struct(team_addr)
 end
 
 local CALENDAR_YEAR_COMPS = {
@@ -594,7 +599,54 @@ local CALENDAR_YEAR_COMPS = {
     wc = true, cwc = true, euro = true,
 }
 
-local function read_career_season(blk, comp_key)
+local SPLIT_YEAR_COMPS = {
+    epl = true, efl = true, facup = true,
+    laliga = true, laliga2 = true, cdr = true,
+    seriea = true, serieb = true, coppaitalia = true,
+    bundesliga = true, dfb = true,
+    ligue1 = true, ligue2 = true, cdf = true,
+    eredivisie = true, knvb = true,
+    ligapt = true, tacapt = true,
+    ucl = true, uel = true, usc = true,
+}
+
+local function detect_calendar_year_from_schedule(blk, user_tid)
+    if not blk or not S.L then return nil end
+    local cache_key = string.format("%x|%d", blk, user_tid or 0)
+    if S.cal_season_cache_key == cache_key then
+        return S.cal_is_single_year
+    end
+    S.cal_season_cache_key = cache_key
+    S.cal_is_single_year = nil
+
+    local days_buf = read_bytes(blk + S.L.date + 0x14, 365 * 16)
+    if not days_buf then return nil end
+
+    local cal_hits = 0
+    local split_hits = 0
+    for d = 0, 364 do
+        local rid = u16_le(days_buf, d * 16 + 3)
+        if rid > 0 and rid ~= 65535 then
+            local ck = resolve_competition(0, rid)
+            if ck ~= "" then
+                if CALENDAR_YEAR_COMPS[ck] then
+                    cal_hits = cal_hits + 1
+                elseif SPLIT_YEAR_COMPS[ck] then
+                    split_hits = split_hits + 1
+                end
+            end
+        end
+    end
+
+    if cal_hits > 0 and cal_hits >= split_hits then
+        S.cal_is_single_year = true
+    elseif split_hits > 0 then
+        S.cal_is_single_year = false
+    end
+    return S.cal_is_single_year
+end
+
+local function read_career_season(blk, comp_key, user_tid)
     if not blk or not S.L then return "" end
     local db = read_bytes(blk + S.L.date + 8, 4)
     if not db then return "" end
@@ -607,6 +659,18 @@ local function read_career_season(blk, comp_key)
         effective_key = resolve_competition(0, S.standings_root_tid)
     end
     if CALENDAR_YEAR_COMPS[effective_key] then
+        return tostring(y)
+    end
+    if SPLIT_YEAR_COMPS[effective_key] then
+        if mo >= 7 then
+            return string.format("%d/%02d", y, (y + 1) % 100)
+        else
+            return string.format("%d/%02d", y - 1, y % 100)
+        end
+    end
+
+    local is_single = detect_calendar_year_from_schedule(blk, user_tid)
+    if is_single == true then
         return tostring(y)
     end
 
@@ -649,32 +713,50 @@ end
 local function read_sso_string(addr)
     local sso = read_bytes(addr, 32)
     if not sso then return "" end
+    local len = tonumber(memory.unpack("u64", sso:sub(17, 24)))
     local cap = tonumber(memory.unpack("u64", sso:sub(25, 32)))
-    if cap and cap >= 16 and cap < 4096 then
+    if not len or not cap or len == 0 or len > cap or len > 64 then return "" end
+    if cap >= 16 and cap < 4096 then
         local str_ptr = tonumber(memory.unpack("u64", sso:sub(1, 8)))
         if str_ptr and str_ptr >= 0x10000 then
-            return clean_str(read_bytes(str_ptr, 64))
+            return clean_str(read_bytes(str_ptr, len))
         end
-    elseif cap and cap > 0 and cap < 16 then
-        return clean_str(sso:sub(1, 16))
+    elseif cap > 0 and cap < 16 then
+        return clean_str(sso:sub(1, len))
     end
     return ""
 end
 
+local function read_ml_user_club_raw(blk)
+    if not blk or not S.L then return 0 end
+    local cal_flag = read_u32(blk + S.L.date + 0x0c)
+    if cal_flag == 0 then
+        local raw = read_u32(blk + S.L.date + 0x10)
+        if raw and raw ~= 0 and raw ~= 0xffffffff and team_id_from_raw(raw) then
+            return raw
+        end
+    end
+    if S.L == LAYOUTS.normal then
+        return read_u32(blk + 0x182d390) or 0
+    end
+    return 0
+end
+
 local function detect_ml_coach_from_memory(ctx, blk)
     if not ctx or not blk then return "" end
-    local career_type = read_u32(blk + 0x183789c)
-    local mgr_idx = read_u16(blk + 0x182d388)
-    local mgr_id = read_u32(blk + 0x182d38c)
-    local mgr = nil
 
-    if mgr_idx then
-        if career_type == 2 then
-            mgr = (mgr_idx > 0x514) and (blk + 0xd0ba90) or (blk + 0xc4ca0c + mgr_idx * 0x258)
-        else
-            local nmgr = read_u32(blk + 0xd0bcf0) or 0
-            if nmgr > 0 and nmgr <= 2000 then
-                local stride = 0x258
+    local custom_name = read_sso_string(ctx + 0xb8)
+
+    if S.L == LAYOUTS.normal then
+        local nmgr = read_u32(blk + 0xd0bcf0) or 0
+        local stride = 0x258
+
+        -- Primary: look up the user club's actual assigned manager ID (team_struct + 0x290) in the career manager table
+        local ml_raw = read_ml_user_club_raw(blk)
+        local t_addr = get_team_struct_addr(blk, ml_raw)
+        if t_addr and nmgr > 0 and nmgr <= 2000 then
+            local team_mgr_id = read_u32(t_addr + 0x290)
+            if team_mgr_id and team_mgr_id ~= 0 and team_mgr_id ~= 0xffffffff then
                 local chunk_n = 200
                 for start_i = 0, nmgr - 1, chunk_n do
                     local cnt = math.min(chunk_n, nmgr - start_i)
@@ -682,38 +764,66 @@ local function detect_ml_coach_from_memory(ctx, blk)
                     if not buf then break end
                     for j = 0, cnt - 1 do
                         local o = j * stride + 1
-                        if u16_le(buf, o) == mgr_idx and (not mgr_id or mgr_id == 0 or u32_le(buf, o + 4) == mgr_id) then
-                            mgr = blk + 0xc4ca0c + (start_i + j) * stride
-                            break
+                        if u32_le(buf, o + 4) == team_mgr_id then
+                            local flags = u32_le(buf, o + 0x38)
+                            if flags and (flags % 128) == 0x63 and custom_name ~= "" then
+                                return custom_name
+                            end
+                            local name = clean_str(buf:sub(o + 8, o + 53))
+                            if name ~= "" then return name end
                         end
                     end
-                    if mgr then break end
                 end
             end
-            if not mgr then
-                mgr = (mgr_idx > 0x514) and (blk + 0xd0ba90) or (blk + 0xc4ca0c + mgr_idx * 0x258)
+        end
+
+        local career_type = read_u32(blk + 0x183789c)
+        local mgr_idx = read_u16(blk + 0x182d388)
+        local mgr_id = read_u32(blk + 0x182d38c)
+        local mgr = nil
+
+        if mgr_idx and mgr_idx ~= 0xfffd and mgr_idx ~= 0xfffe and mgr_idx ~= 0xffff then
+            if mgr_idx >= 0x514 then
+                mgr = blk + 0xd0ba90
+            elseif career_type == 2 then
+                mgr = blk + 0xc4ca0c + mgr_idx * stride
+            else
+                if nmgr > 0 and nmgr <= 2000 then
+                    local chunk_n = 200
+                    for start_i = 0, nmgr - 1, chunk_n do
+                        local cnt = math.min(chunk_n, nmgr - start_i)
+                        local buf = read_bytes(blk + 0xc4ca0c + start_i * stride, cnt * stride)
+                        if not buf then break end
+                        for j = 0, cnt - 1 do
+                            local o = j * stride + 1
+                            if u16_le(buf, o) == mgr_idx and (not mgr_id or mgr_id == 0 or u32_le(buf, o + 4) == mgr_id) then
+                                mgr = blk + 0xc4ca0c + (start_i + j) * stride
+                                break
+                            end
+                        end
+                        if mgr then break end
+                    end
+                end
+                if not mgr then
+                    mgr = blk + 0xc4ca0c + mgr_idx * stride
+                end
             end
         end
-    end
 
-    if mgr then
-        local flags = read_u32(mgr + 0x38)
-        if flags and (flags % 128) == 0x63 then
-            local name = read_sso_string(ctx + 0xb8)
+        if mgr then
+            local flags = read_u32(mgr + 0x38)
+            if flags and (flags % 128) == 0x63 and custom_name ~= "" then
+                return custom_name
+            end
+            local name = clean_str(read_bytes(mgr + 8, 46))
             if name ~= "" then return name end
         end
-        local name = clean_str(read_bytes(mgr + 8, 64))
-        if name ~= "" then return name end
+
+        local custom_slot = clean_str(read_bytes(blk + 0xd0ba90 + 8, 46))
+        if custom_slot ~= "" then return custom_slot end
     end
 
-    local custom_name = read_sso_string(ctx + 0xb8)
     if custom_name ~= "" then return custom_name end
-
-    local ml_raw = read_u32(blk + 0x182d390)
-    local ml_tid = team_id_from_raw(ml_raw)
-    if ml_tid and coach_map[ml_tid] then
-        return coach_map[ml_tid]
-    end
     return ""
 end
 
@@ -721,7 +831,7 @@ local function get_user_career_club_info(ctx, blk, mode_key, in_match)
     if not blk then return "", "", 0 end
     local club_raw = 0
     if mode_key == "ml" then
-        club_raw = read_u32(blk + 0x182d390) or 0
+        club_raw = read_ml_user_club_raw(blk)
     elseif mode_key == "bal" then
         club_raw = S.detected_bal_club or 0
     else
@@ -789,50 +899,103 @@ local function add_result_to_table(tbl, h, a, hs, as)
     end
 end
 
--- Computes league/group standings position & round number from career RAM
+local function read_career_ymd(blk)
+    if not blk or not S.L or not S.L.date then return 0 end
+    local dt = read_bytes(blk + S.L.date + 8, 4)
+    if not dt or #dt < 4 then return 0 end
+    local y = u16_le(dt, 1)
+    local mo = dt:byte(3) or 0
+    local da = dt:byte(4) or 0
+    if y < 1990 or y > 2200 or mo < 1 or mo > 12 or da < 1 or da > 31 then return 0 end
+    return y * 10000 + mo * 100 + da
+end
+
+local function resolve_stage_from_minfo(minfo)
+    if minfo == 53 then return "final", "Final"
+    elseif minfo == 52 then return "semi", "Semifinal"
+    elseif minfo == 51 then return "quarter", "Quartas"
+    elseif minfo == 50 then return "r16", "Oitavas"
+    elseif minfo == 47 or minfo == 48 or minfo == 49 then return "ko", "Mata-Mata"
+    end
+    return "", ""
+end
+
+-- Computes league/group standings position & upcoming competition/stage from career RAM
 local function compute_standings_snapshot(blk, target_tid, home_id, away_id, live_hs, live_as, in_match)
     if not blk or not S.L or (target_tid <= 0 and home_id <= 0) then
         return 0, 0, 0, 0
     end
-    local cache_key = string.format("%x|%d|%d|%d", blk, target_tid, home_id, away_id)
+    local cur_ymd = read_career_ymd(blk)
+    local cache_key = string.format("%x|%d|%d|%d|%d|%d", blk, target_tid, home_id, away_id, cur_ymd, in_match and 1 or 0)
     if S.standings_cache_key ~= cache_key then
         S.standings_cache_key = cache_key
         S.standings_pos = {}
         S.standings_round = 0
         S.standings_root_tid = 0
+        S.standings_stage_info = 0
         S.standings_is_league = false
 
-        local ev_cnt = read_u32(blk + S.L.count) or 0
-        if ev_cnt > 0 and ev_cnt <= 13000 then
+        local reg_cnt = read_u32(blk + S.L.count) or 0
+        if reg_cnt > 0 and reg_cnt <= (S.L.maxregs or 600) then
             local EVENT_STRIDE = 596
-            local CHUNK = 400
+            local MAX_EVENTS = 13000
+            local CHUNK = 500
             local target_root = 0
+            local target_minfo = 0
+            local best_next_ymd = 99999999
+            local best_next_rid = 0
+            local best_next_minfo = 0
             local all_ev = {}
 
-            for base_i = 0, ev_cnt - 1, CHUNK do
-                local n_r = math.min(CHUNK, ev_cnt - base_i)
+            for base_i = 0, MAX_EVENTS - 1, CHUNK do
+                local n_r = math.min(CHUNK, MAX_EVENTS - base_i)
                 local raw = read_bytes(blk + S.L.events + base_i * EVENT_STRIDE, n_r * EVENT_STRIDE)
                 if not raw then break end
                 for j = 0, n_r - 1 do
+                    local ei = base_i + j
                     local o = j * EVENT_STRIDE + 1
-                    local rh = u32_le(raw, o + 0x10)
-                    local ra = u32_le(raw, o + 0x14)
-                    local h = team_id_from_raw(rh)
-                    local a = team_id_from_raw(ra)
-                    if h and a and h ~= a then
-                        local root_rid = u16_le(raw, o + 0x06)
-                        local played = raw:byte(o + 0x1e) or 0
-                        local hs = raw:byte(o + 0x1c) or 0
-                        local as = raw:byte(o + 0x1f) or 0
-                        if in_match and home_id > 0 and away_id > 0 and ((h == home_id and a == away_id) or (h == away_id and a == home_id)) then
-                            if played == 0 then target_root = root_rid end
+                    if u16_le(raw, o) == ei then
+                        local pk = u32_le(raw, o + 4)
+                        local root_rid = pk % 65536
+                        local minfo = math.floor(pk / 65536) % 256
+                        local rh = u32_le(raw, o + 20)
+                        local ra = u32_le(raw, o + 24)
+                        local h = team_id_from_raw(rh)
+                        local a = team_id_from_raw(ra)
+                        if h and a and h ~= a and root_rid > 0 and root_rid ~= 65535 then
+                            local played = (math.floor(pk / 1073741824) % 2)
+                            local hs = raw:byte(o + 28) or 0
+                            local as = raw:byte(o + 31) or 0
+                            local ey = u16_le(raw, o + 8)
+                            local emo = raw:byte(o + 10) or 0
+                            local eda = raw:byte(o + 11) or 0
+                            local eymd = (ey >= 1990 and emo >= 1 and emo <= 12 and eda >= 1 and eda <= 31)
+                                and (ey * 10000 + emo * 100 + eda) or 0
+
+                            if in_match and home_id > 0 and away_id > 0 and ((h == home_id and a == away_id) or (h == away_id and a == home_id)) then
+                                if played == 0 then
+                                    target_root = root_rid
+                                    target_minfo = minfo
+                                end
+                            elseif not in_match and target_tid > 0 and played == 0 and (h == target_tid or a == target_tid) and eymd > 0 then
+                                if (cur_ymd == 0 or eymd >= cur_ymd) and eymd < best_next_ymd then
+                                    best_next_ymd = eymd
+                                    best_next_rid = root_rid
+                                    best_next_minfo = minfo
+                                end
+                            end
+
+                            all_ev[#all_ev + 1] = { rid = root_rid, minfo = minfo, h = h, a = a, played = played, hs = hs, as = as }
                         end
-                        all_ev[#all_ev + 1] = { rid = root_rid, h = h, a = a, played = played, hs = hs, as = as }
                     end
                 end
             end
 
-            -- If in menu (not in match), find the user club's primary league (largest round-robin root_rid containing target_tid)
+            if target_root == 0 and best_next_rid > 0 then
+                target_root = best_next_rid
+                target_minfo = best_next_minfo
+            end
+
             if target_root == 0 and target_tid > 0 then
                 local rid_counts = {}
                 for _, ev in ipairs(all_ev) do
@@ -850,29 +1013,32 @@ local function compute_standings_snapshot(blk, target_tid, home_id, away_id, liv
             end
 
             if target_root > 0 then
-                local tbl = {}
-                local total_matches = 0
-                for _, ev in ipairs(all_ev) do
-                    if ev.rid == target_root then
-                        total_matches = total_matches + 1
-                        if not tbl[ev.h] then tbl[ev.h] = { pts = 0, vit = 0, sg = 0, gp = 0, jogos = 0 } end
-                        if not tbl[ev.a] then tbl[ev.a] = { pts = 0, vit = 0, sg = 0, gp = 0, jogos = 0 } end
-                        if ev.played == 1 then
-                            add_result_to_table(tbl, ev.h, ev.a, ev.hs, ev.as)
+                S.standings_root_tid = target_root
+                S.standings_stage_info = target_minfo
+
+                if target_minfo < 47 then
+                    local tbl = {}
+                    local played_total = 0
+                    for _, ev in ipairs(all_ev) do
+                        if ev.rid == target_root and ev.minfo < 47 then
+                            if not tbl[ev.h] then tbl[ev.h] = { pts = 0, vit = 0, sg = 0, gp = 0, jogos = 0 } end
+                            if not tbl[ev.a] then tbl[ev.a] = { pts = 0, vit = 0, sg = 0, gp = 0, jogos = 0 } end
+                            if ev.played == 1 then
+                                played_total = played_total + 1
+                                add_result_to_table(tbl, ev.h, ev.a, ev.hs, ev.as)
+                            end
                         end
                     end
-                end
-                local n_clubs = 0
-                for _ in pairs(tbl) do n_clubs = n_clubs + 1 end
-                local min_rr = math.floor(n_clubs * (n_clubs - 1) / 2)
-                if n_clubs >= 3 and n_clubs <= 28 and total_matches >= min_rr then
-                    S.standings_root_tid = target_root
-                    S.standings_is_league = true
-                    S.standings_base_tbl = tbl
-                    S.standings_pos = rank_table(tbl)
-                    local ref_t = tbl[target_tid] or tbl[home_id]
-                    if ref_t then
-                        S.standings_round = ref_t.jogos + (in_match and 1 or 0)
+                    local n_clubs = 0
+                    for _ in pairs(tbl) do n_clubs = n_clubs + 1 end
+                    if n_clubs >= 3 and n_clubs <= 36 and (played_total > 0 or in_match) then
+                        S.standings_is_league = true
+                        S.standings_base_tbl = tbl
+                        S.standings_pos = rank_table(tbl)
+                        local ref_t = tbl[target_tid] or tbl[home_id]
+                        if ref_t then
+                            S.standings_round = ref_t.jogos + (in_match and 1 or 0)
+                        end
                     end
                 end
             end
@@ -1025,8 +1191,9 @@ local function update_presence_state(ctx)
     elseif mode_key == "ml" then
         S.detected_player = ""
         S.detected_player_pos = -1
-        if S.detected_coach == "" then
-            S.detected_coach = detect_ml_coach_from_memory(c_ctx, blk)
+        local live_coach = detect_ml_coach_from_memory(c_ctx, blk)
+        if live_coach ~= "" then
+            S.detected_coach = live_coach
         end
         team_abbr, team_name, user_tid = get_user_career_club_info(ctx, blk, mode_key, in_match)
     else
@@ -1065,7 +1232,7 @@ local function update_presence_state(ctx)
             elseif tid ~= 65535 then comp_key = "comp"; comp_name = "Campeonato"
             else comp_key = "friendly"; comp_name = "Amistoso" end
         end
-        local season = read_career_season(blk, comp_key)
+        local season = read_career_season(blk, comp_key, user_tid)
 
         write_presence({
             in_match = true,
@@ -1101,7 +1268,13 @@ local function update_presence_state(ctx)
         })
     else
         local _, _, up, rnum = compute_standings_snapshot(blk, user_tid, 0, 0, 0, 0, false)
-        local season = read_career_season(blk, "")
+        local menu_comp_key, menu_comp_name = "", ""
+        local menu_stage_key, menu_stage_txt = "", ""
+        if (mode_key == "ml" or mode_key == "bal") and (S.standings_root_tid or 0) > 0 then
+            menu_comp_key, menu_comp_name = resolve_competition(0, S.standings_root_tid)
+            menu_stage_key, menu_stage_txt = resolve_stage_from_minfo(S.standings_stage_info or 0)
+        end
+        local season = read_career_season(blk, menu_comp_key, user_tid)
         write_presence({
             in_match = false,
             match_state = "menu",
@@ -1111,10 +1284,10 @@ local function update_presence_state(ctx)
             away_pos = 0,
             user_pos = up,
             round_num = rnum,
-            comp_key = "",
-            tournament = "",
-            stage_key = "",
-            stage = "",
+            comp_key = menu_comp_key,
+            tournament = menu_comp_name,
+            stage_key = menu_stage_key,
+            stage = menu_stage_txt,
             mode_key = mode_key,
             mode = (mode_key == "ml") and "Master Liga" or ((mode_key == "bal") and "Rumo ao Estrelato" or "Menu Principal"),
             season = season,
@@ -1155,6 +1328,8 @@ end
 function m.set_teams(ctx, home, away)
     S.match_state = "live"
     S.standings_cache_key = ""
+    S.cal_season_cache_key = ""
+    S.cal_is_single_year = nil
     S.current_stadium = ""
     if home and home ~= 0 then
         S.last_home_id = home
@@ -1178,6 +1353,8 @@ end
 function m.context_reset(ctx)
     S.match_state = "live"
     S.standings_cache_key = ""
+    S.cal_season_cache_key = ""
+    S.cal_is_single_year = nil
     S.current_stadium = ""
     S.detected_mode_key = "menu"
     S.detected_player = ""
@@ -1193,7 +1370,7 @@ function m.context_reset(ctx)
 end
 
 function m.init(ctx)
-    log("PesPresence: module v2.0.0 initialized (multi-patch RAM + 25+ competitions + live standings + stadium).")
+    log("PlayPresence: module v2.0.0 initialized (multi-patch RAM + 25+ competitions + live standings + stadium).")
     if ctx and ctx.sider_dir then
         g_sider_dir = ctx.sider_dir
     end

@@ -334,9 +334,40 @@ public static class Pes2021Provider
 			snap.LargeImageText = null;
 			string seasonSuffix = !string.IsNullOrEmpty(season) ? $" \u2022 {season}" : "";
 			string clubDisplay = !string.IsNullOrEmpty(teamName) ? teamName : teamAbbr;
-			string clubWithPos = !string.IsNullOrEmpty(clubDisplay)
-				? (!string.IsNullOrEmpty(userPosStr) ? $"{clubDisplay} ({userPosStr})" : clubDisplay)
+			string menuComp = (!string.IsNullOrWhiteSpace(data.comp_key) || !string.IsNullOrWhiteSpace(data.tournament))
+				? LocalizeCompetition(data.comp_key, data.tournament, "en")
 				: "";
+			string menuStage = LocalizeStagePrefix(data.stage_key, data.stage).Trim().TrimEnd(':').Trim();
+			string compStatus = "";
+			if (!string.IsNullOrEmpty(menuComp))
+			{
+				if (!string.IsNullOrEmpty(menuStage))
+				{
+					compStatus = $"{menuComp} ({menuStage})";
+				}
+				else if (!string.IsNullOrEmpty(userPosStr))
+				{
+					compStatus = $"{menuComp} ({userPosStr})";
+				}
+				else
+				{
+					compStatus = menuComp;
+				}
+			}
+
+			string clubWithPos;
+			if (!string.IsNullOrEmpty(clubDisplay) && !string.IsNullOrEmpty(compStatus))
+			{
+				clubWithPos = $"{clubDisplay} \u2022 {compStatus}";
+			}
+			else if (!string.IsNullOrEmpty(clubDisplay))
+			{
+				clubWithPos = !string.IsNullOrEmpty(userPosStr) ? $"{clubDisplay} ({userPosStr})" : clubDisplay;
+			}
+			else
+			{
+				clubWithPos = compStatus;
+			}
 
 			if (modeKey == "ml")
 			{
@@ -345,7 +376,7 @@ public static class Pes2021Provider
 				snap.Details = $"{mlMenu}{seasonSuffix}";
 				if (!string.IsNullOrWhiteSpace(data.coach))
 				{
-					string coachLabel = "Manager";
+					string coachLabel = "Mgr.";
 					snap.State = !string.IsNullOrEmpty(clubWithPos)
 						? $"{coachLabel}: {data.coach.Trim()} | {clubWithPos}"
 						: $"{coachLabel}: {data.coach.Trim()}";
@@ -362,7 +393,7 @@ public static class Pes2021Provider
 				snap.Details = $"{blMenu}{seasonSuffix}";
 				if (!string.IsNullOrWhiteSpace(data.player))
 				{
-					string playerLabel = "Player";
+					string playerLabel = "Pl.";
 					string pDisplay = !string.IsNullOrEmpty(posAbbr)
 						? $"{data.player.Trim()} ({posAbbr})"
 						: data.player.Trim();
@@ -482,7 +513,7 @@ public static class Pes2021Provider
 		if (modeKey == "bal")
 		{
 			string modeLabel = "Become a Legend";
-			string playerLabel = "Player";
+			string playerLabel = "Pl.";
 			string balClub = !string.IsNullOrEmpty(teamAbbr) && !string.IsNullOrEmpty(userPosStr)
 				? $"{teamAbbr} {userPosStr}"
 				: (!string.IsNullOrEmpty(teamAbbr) ? teamAbbr : userPosStr);
@@ -496,7 +527,7 @@ public static class Pes2021Provider
 		else if (modeKey == "ml")
 		{
 			string modeLabel = "Master League";
-			string coachLabel = "Manager";
+			string coachLabel = "Mgr.";
 			string badgeSuffix = !string.IsNullOrEmpty(teamBadge) ? $" \u2022 {teamBadge}" : "";
 			snap.State = !string.IsNullOrWhiteSpace(coach)
 				? $"{modeLabel} | {coachLabel}: {coach}{badgeSuffix}"
