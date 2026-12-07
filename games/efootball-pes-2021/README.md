@@ -1,7 +1,8 @@
-# eFootball PES 2021 / Football Life
+# eFootball PES 2021 / Football Life (v3)
 
+- **Version**: `v3`
 - **Processes**: `PES2021.exe`, `FL24.exe`, `FL25.exe`, `FL26.exe`
-- **Bridge**: Sider 7 Lua module (`PesPresence.lua` v2.0.0) exporting live match and career state to `%TEMP%\pes_rpc.json` (plus `C:\Windows\Temp\pes_rpc.json` and game/Sider directory).
+- **Bridge**: Sider 7 Lua module (`PesPresence.lua` v3) exporting live match and career state to `%TEMP%\pes_rpc.json` (plus `C:\Windows\Temp\pes_rpc.json` and game/Sider directory).
 
 ## Tracked States
 

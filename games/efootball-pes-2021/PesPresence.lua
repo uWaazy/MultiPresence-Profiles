@@ -1,4 +1,4 @@
--- PlayPresence.lua v2.0.0
+-- PesPresence.lua v3
 -- Universal Real-Time Rich Presence bridge for eFootball PES 2021 & SP Football Life (Sider 7)
 -- Exports live match scores, clock, match state, 25+ competitions, live standings, stadium,
 -- season, BAL player position, and Master League manager to pes_rpc.json
@@ -1370,7 +1370,7 @@ function m.context_reset(ctx)
 end
 
 function m.init(ctx)
-    log("PlayPresence: module v2.0.0 initialized (multi-patch RAM + 25+ competitions + live standings + stadium).")
+    log("PesPresence: module v3 initialized (multi-patch RAM + 25+ competitions + live standings + stadium).")
     if ctx and ctx.sider_dir then
         g_sider_dir = ctx.sider_dir
     end
