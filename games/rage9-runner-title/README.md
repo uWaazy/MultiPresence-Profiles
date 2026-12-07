@@ -1,0 +1,24 @@
+# RAGE 9 Console Runner Title (v1)
+
+- **Version**: `v1`
+- **Host runners**: `darner.exe`, `larp.exe`, `cnf.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
+- **Method**: Runner-agnostic guest PE discovery (`Wow64MemoryHelper.Get64BitLargestModule`) + RIP-relative AOB signatures inside `.text`
+
+## Architecture
+
+1. **Dynamic Guest PE Discovery**: Instead of hardcoding a runner DLL name or static base address, the provider enumerates 64-bit loaded modules via PEB (`InLoadOrderModuleList`) and locates the largest PE image (`>= 100 MB`), scanning only its `.text` section.
+2. **Native Presence Block (offline-safe)**: Reads the engine's internal Rich Presence struct in `.data` (template hash, game mode hash, and packed `(attrHash, valueHash)` pairs for activity, region, active character, and chapter/prologue), which stays updated even without online services.
+3. **Active Radio Station (SwissTable)**: Resolves the radio station manager and entity manager pointers, computes the local player key, and performs a direct read-only SwissTable lookup (`bucketsPtr`, stride `0x110`, 16 control bytes + 16 `(key, value)` slots) to extract the currently playing station metadata hash.
+4. **Active Mission Slots**: Reads primary and secondary mission slots (`PlaythroughId != 0` + `ContentId` hash) with localized `en`/`pt` label support.
+5. **Runner Pipeline Progress**: Scans the runner's main module `.text` for atomic preload counters (`done`, `remaining`, `compiled`, `cached`), distinguishing **Compiling pipelines** vs **Loading pipelines (cache)** and displaying live progress + remaining count + percentage while on menu/boot screens.
+
+## Configurable Hash Catalogs
+
+Populate the public static dictionaries at startup to map engine hashes to custom display names:
+
+- `Rage9RunnerProvider.CharacterCatalog`
+- `Rage9RunnerProvider.RegionCatalog`
+- `Rage9RunnerProvider.RadioStationCatalog`
+- `Rage9RunnerProvider.MissionCatalog`
+
+Raw hashes are also exposed on `PresenceSnapshot.Tokens` (`region_hash`, `radio_hash`, `mission_hash`, `pipelines_done`, `pipelines_remaining`, `pipelines_total`, `pipelines_pct`, `pipelines_mode`).

@@ -187,6 +187,104 @@ public static class Wow64MemoryHelper
 		return false;
 	}
 
+	public static bool Get64BitLargestModule(
+		IntPtr hProcess,
+		int minSizeBytes,
+		out ulong imageBase,
+		out int imageSize,
+		out string moduleName,
+		out List<SectionInfo> sections)
+	{
+		imageBase = 0;
+		imageSize = 0;
+		moduleName = null;
+		sections = new List<SectionInfo>();
+
+		try
+		{
+			PROCESS_BASIC_INFORMATION64 pbi = new PROCESS_BASIC_INFORMATION64();
+			int retLen;
+			if (NtWow64QueryInformationProcess64(hProcess, 0, ref pbi, Marshal.SizeOf(typeof(PROCESS_BASIC_INFORMATION64)), out retLen) != 0 || pbi.PebBaseAddress == 0)
+			{
+				return false;
+			}
+
+			byte[] pebBuf = new byte[32];
+			ulong readLen;
+			if (NtWow64ReadVirtualMemory64(hProcess, pbi.PebBaseAddress, pebBuf, (ulong)pebBuf.Length, out readLen) != 0 || readLen < 24)
+			{
+				return false;
+			}
+
+			ulong ldr = BitConverter.ToUInt64(pebBuf, 0x18);
+			if (ldr == 0)
+			{
+				return false;
+			}
+
+			byte[] ldrBuf = new byte[32];
+			if (NtWow64ReadVirtualMemory64(hProcess, ldr + 0x10, ldrBuf, 16, out readLen) != 0 || readLen < 16)
+			{
+				return false;
+			}
+
+			ulong listHead = ldr + 0x10;
+			ulong cur = BitConverter.ToUInt64(ldrBuf, 0);
+			byte[] entryBuf = new byte[0x70];
+			ulong bestBase = 0;
+			int bestSize = 0;
+			string bestName = null;
+
+			for (int i = 0; i < 512 && cur != 0 && cur != listHead; i++)
+			{
+				if (NtWow64ReadVirtualMemory64(hProcess, cur, entryBuf, (ulong)entryBuf.Length, out readLen) != 0 || readLen < 0x68)
+				{
+					break;
+				}
+
+				ulong next = BitConverter.ToUInt64(entryBuf, 0);
+				ulong dllBase = BitConverter.ToUInt64(entryBuf, 0x30);
+				uint sizeOfImage = BitConverter.ToUInt32(entryBuf, 0x40);
+				ushort nameLen = BitConverter.ToUInt16(entryBuf, 0x58);
+				ulong namePtr = BitConverter.ToUInt64(entryBuf, 0x60);
+
+				if (dllBase != 0 && sizeOfImage >= (uint)minSizeBytes && sizeOfImage <= 0x40000000u && (int)sizeOfImage > bestSize)
+				{
+					bestBase = dllBase;
+					bestSize = (int)sizeOfImage;
+					bestName = null;
+					if (nameLen > 0 && nameLen <= 512 && namePtr != 0)
+					{
+						byte[] nameBytes = new byte[nameLen];
+						if (NtWow64ReadVirtualMemory64(hProcess, namePtr, nameBytes, (ulong)nameBytes.Length, out readLen) == 0 && readLen == (ulong)nameBytes.Length)
+						{
+							bestName = Encoding.Unicode.GetString(nameBytes);
+						}
+					}
+				}
+
+				cur = next;
+			}
+
+			if (bestBase != 0)
+			{
+				imageBase = bestBase;
+				moduleName = bestName;
+				Parse64BitSections(hProcess, imageBase, out imageSize, sections);
+				if (imageSize < bestSize)
+				{
+					imageSize = bestSize;
+				}
+				return true;
+			}
+		}
+		catch
+		{
+		}
+
+		return false;
+	}
+
 	private static void Parse64BitSections(IntPtr hProcess, ulong imageBase, out int imageSize, List<SectionInfo> sections)
 	{
 		imageSize = 0;
