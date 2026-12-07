@@ -1,7 +1,7 @@
 # RAGE 9 Console Runner Title (v1)
 
 - **Version**: `v1`
-- **Host runners**: `darner.exe`, `larp.exe`, `cnf.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
+- **Host runners**: `larp.exe`, `larp-amd.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
 - **Method**: Runner-agnostic guest PE discovery (`Wow64MemoryHelper.Get64BitLargestModule`) + RIP-relative AOB signatures inside `.text`
 
 ## Architecture

@@ -11,6 +11,24 @@ public static class Rage9RunnerProvider
 {
 	public const string ProfileVersion = "v1";
 
+	public static readonly string[] KnownRunnerProcesses =
+	{
+		"larp",
+		"larp-amd",
+		"darner",
+		"foxhound",
+		"victory",
+		"ReVictory",
+		"ReVictory-RDNA3",
+		"leila",
+		"MiniXS",
+		"mandy",
+		"cnf",
+		"kelvaroq",
+		"xcl",
+		"xwine1"
+	};
+
 	private const int MinGuestImageBytes = 100 * 1024 * 1024;
 	private const ulong FallbackTextScanBytes = 104UL * 1024 * 1024;
 
