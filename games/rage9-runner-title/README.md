@@ -1,16 +1,21 @@
-# RAGE 9 Console Runner Title (v1)
+# RAGE 9 Console Runner Title (v2)
 
-- **Version**: `v1`
-- **Host runners**: `larp.exe`, `larp-amd.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
-- **Method**: Runner-agnostic guest PE discovery (`Wow64MemoryHelper.Get64BitLargestModule`) + RIP-relative AOB signatures inside `.text`
+- **Version**: `v2`
+- **Host runners**: `doomsday.exe`, `larp.exe`, `larp-amd.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
+- **Method**: Runner-agnostic guest PE discovery (PEB `InLoadOrderModuleList` + manual `VirtualAlloc` PE header probing + ASLR relocation log fallback) + RIP-relative AOB signatures inside `.text`
 
 ## Architecture
 
-1. **Dynamic Guest PE Discovery**: Instead of hardcoding a runner DLL name or static base address, the provider enumerates 64-bit loaded modules via PEB (`InLoadOrderModuleList`) and locates the largest PE image (`>= 100 MB`), scanning only its `.text` section.
+1. **Multi-Layer Guest PE Discovery (`v2`)**:
+   - **Layer 1 (DLL-backed runners)**: Enumerates 64-bit loaded modules via PEB (`InLoadOrderModuleList`) and locates the largest PE image (`>= 100 MB`).
+   - **Layer 2 (Manual-mapped runners)**: Validates 64-bit PE headers (`MZ` / `PE\0\0` / x64 / `SizeOfImage >= 100 MB`) at `0x140000000` and scans committed regions via `VirtualQueryEx` on 64-bit hosts.
+   - **Layer 3 (Relocated ASLR fallback under WoW64)**: Reads the relocated `mapped at 0x...` address from the active runner `logs/<run>/play.log` and validates the PE header before scanning `.text`.
 2. **Native Presence Block (offline-safe)**: Reads the engine's internal Rich Presence struct in `.data` (template hash, game mode hash, and packed `(attrHash, valueHash)` pairs for activity, region, active character, and chapter/prologue), which stays updated even without online services.
 3. **Active Radio Station (SwissTable)**: Resolves the radio station manager and entity manager pointers, computes the local player key, and performs a direct read-only SwissTable lookup (`bucketsPtr`, stride `0x110`, 16 control bytes + 16 `(key, value)` slots) to extract the currently playing station metadata hash.
 4. **Active Mission Slots**: Reads primary and secondary mission slots (`PlaythroughId != 0` + `ContentId` hash) with localized `en`/`pt` label support.
-5. **Runner Pipeline Progress**: Scans the runner's main module `.text` for atomic preload counters (`done`, `remaining`, `compiled`, `cached`), distinguishing **Compiling pipelines** vs **Loading pipelines (cache)** and displaying live progress + remaining count + percentage while on menu/boot screens.
+5. **Runner Pipeline Progress (`v2`)**:
+   - Scans the runner's main module `.text` for atomic preload counters (`done`, `remaining`, `compiled`, `cached`).
+   - For batch-compile runners (such as `doomsday.exe pipelines compile`), tails the active `logs/*-compile/play.log` with shared read access and tracks `made` vs `loaded` deltas to accurately distinguish **Compiling pipelines** vs **Loading pipelines (cache)** even when resuming a partial cache.
 
 ## Configurable Hash Catalogs
 

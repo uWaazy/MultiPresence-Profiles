@@ -28,6 +28,30 @@ public static class Wow64MemoryHelper
 	[DllImport("kernel32.dll", SetLastError = true)]
 	public static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, [Out] byte[] lpBuffer, int dwSize, out int lpNumberOfBytesRead);
 
+	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern UIntPtr VirtualQueryEx(IntPtr hProcess, IntPtr lpAddress, out MEMORY_BASIC_INFORMATION lpBuffer, UIntPtr dwLength);
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct MEMORY_BASIC_INFORMATION
+	{
+		public IntPtr BaseAddress;
+		public IntPtr AllocationBase;
+		public uint AllocationProtect;
+		public UIntPtr RegionSize;
+		public uint State;
+		public uint Protect;
+		public uint Type;
+	}
+
+	private const uint MEM_COMMIT = 0x1000;
+	private const uint PAGE_NOACCESS = 0x01;
+	private const uint PAGE_GUARD = 0x100;
+	private const uint PAGE_READABLE_MASK = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
+
 	[DllImport("ntdll.dll", SetLastError = true)]
 	public static extern int NtWow64QueryInformationProcess64(
 		IntPtr ProcessHandle,
@@ -325,6 +349,194 @@ public static class Wow64MemoryHelper
 		{
 			imageSize = 256 * 1024 * 1024;
 		}
+	}
+
+	public static string GetProcessImagePath(IntPtr hProcess)
+	{
+		if (hProcess == IntPtr.Zero)
+		{
+			return null;
+		}
+
+		try
+		{
+			uint capacity = 1024;
+			var sb = new StringBuilder((int)capacity);
+			if (QueryFullProcessImageNameW(hProcess, 0, sb, ref capacity) && capacity > 0)
+			{
+				return sb.ToString();
+			}
+		}
+		catch
+		{
+		}
+
+		return null;
+	}
+
+	public static bool TryValidate64BitPeImage(
+		IntPtr hProcess,
+		bool is64BitTarget,
+		ulong candidateBase,
+		int minSizeBytes,
+		out int imageSize,
+		out List<SectionInfo> sections)
+	{
+		imageSize = 0;
+		sections = new List<SectionInfo>();
+
+		if (hProcess == IntPtr.Zero || candidateBase < 0x10000)
+		{
+			return false;
+		}
+
+		byte[] peBuf = new byte[0x1000];
+		if (!ReadMemory(hProcess, is64BitTarget, candidateBase, peBuf, peBuf.Length, out int bytesRead) || bytesRead < 0x100)
+		{
+			return false;
+		}
+
+		if (peBuf[0] != 0x4D || peBuf[1] != 0x5A)
+		{
+			return false;
+		}
+
+		uint eLfanew = BitConverter.ToUInt32(peBuf, 0x3C);
+		if (eLfanew < 0x40 || eLfanew >= 0x800 || eLfanew + 0x100 > (uint)peBuf.Length)
+		{
+			return false;
+		}
+
+		if (BitConverter.ToUInt32(peBuf, (int)eLfanew) != 0x00004550u)
+		{
+			return false;
+		}
+
+		ushort machine = BitConverter.ToUInt16(peBuf, (int)(eLfanew + 4));
+		if (machine != 0x8664)
+		{
+			return false;
+		}
+
+		ushort optMagic = BitConverter.ToUInt16(peBuf, (int)(eLfanew + 24));
+		if (optMagic != 0x020B)
+		{
+			return false;
+		}
+
+		uint sizeOfImage = BitConverter.ToUInt32(peBuf, (int)(eLfanew + 24 + 56));
+		if (sizeOfImage < (uint)minSizeBytes || sizeOfImage > 0x40000000u)
+		{
+			return false;
+		}
+
+		ushort numberOfSections = BitConverter.ToUInt16(peBuf, (int)(eLfanew + 6));
+		ushort sizeOfOptionalHeader = BitConverter.ToUInt16(peBuf, (int)(eLfanew + 20));
+		int sectionTableOffset = (int)(eLfanew + 24 + sizeOfOptionalHeader);
+		if (numberOfSections == 0 || numberOfSections > 96 || sectionTableOffset + (numberOfSections * 40) > peBuf.Length)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < numberOfSections; i++)
+		{
+			int secOff = sectionTableOffset + (i * 40);
+			string secName = Encoding.ASCII.GetString(peBuf, secOff, 8).TrimEnd('\0');
+			uint virtualSize = BitConverter.ToUInt32(peBuf, secOff + 8);
+			uint virtualAddress = BitConverter.ToUInt32(peBuf, secOff + 12);
+			sections.Add(new SectionInfo
+			{
+				Name = secName,
+				VirtualAddress = candidateBase + virtualAddress,
+				VirtualSize = virtualSize
+			});
+		}
+
+		imageSize = (int)sizeOfImage;
+		return true;
+	}
+
+	public static bool Find64BitMappedPeImage(
+		IntPtr hProcess,
+		bool is64BitTarget,
+		int minSizeBytes,
+		ulong[] preferredBases,
+		out ulong imageBase,
+		out int imageSize,
+		out List<SectionInfo> sections)
+	{
+		imageBase = 0;
+		imageSize = 0;
+		sections = new List<SectionInfo>();
+
+		if (preferredBases != null)
+		{
+			for (int i = 0; i < preferredBases.Length; i++)
+			{
+				if (TryValidate64BitPeImage(hProcess, is64BitTarget, preferredBases[i], minSizeBytes, out imageSize, out sections))
+				{
+					imageBase = preferredBases[i];
+					return true;
+				}
+			}
+		}
+
+		if (IntPtr.Size != 8)
+		{
+			return false;
+		}
+
+		ulong addr = 0x10000;
+		UIntPtr mbiSize = (UIntPtr)Marshal.SizeOf(typeof(MEMORY_BASIC_INFORMATION));
+		ulong bestBase = 0;
+		int bestSize = 0;
+		List<SectionInfo> bestSections = null;
+
+		while (addr < 0x00007FFFFFFFFFFFUL)
+		{
+			if (VirtualQueryEx(hProcess, (IntPtr)(long)addr, out MEMORY_BASIC_INFORMATION mbi, mbiSize) == UIntPtr.Zero)
+			{
+				break;
+			}
+
+			ulong baseAddr = (ulong)mbi.BaseAddress.ToInt64();
+			ulong regionSize = mbi.RegionSize.ToUInt64();
+			if (regionSize == 0)
+			{
+				break;
+			}
+
+			if (mbi.State == MEM_COMMIT
+				&& (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0
+				&& (mbi.Protect & PAGE_READABLE_MASK) != 0
+				&& baseAddr == (ulong)mbi.AllocationBase.ToInt64())
+			{
+				if (TryValidate64BitPeImage(hProcess, is64BitTarget, baseAddr, minSizeBytes, out int foundSize, out List<SectionInfo> foundSections)
+					&& foundSize > bestSize)
+				{
+					bestBase = baseAddr;
+					bestSize = foundSize;
+					bestSections = foundSections;
+				}
+			}
+
+			ulong next = baseAddr + regionSize;
+			if (next <= addr)
+			{
+				break;
+			}
+			addr = next;
+		}
+
+		if (bestBase != 0)
+		{
+			imageBase = bestBase;
+			imageSize = bestSize;
+			sections = bestSections;
+			return true;
+		}
+
+		return false;
 	}
 
 	public static bool ReadMemory(IntPtr hProcess, bool is64BitTarget, ulong address, byte[] buffer, int length, out int bytesRead)

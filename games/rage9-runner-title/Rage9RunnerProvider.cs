@@ -2,17 +2,20 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using MultiPresenceProfiles.Common;
 
 namespace MultiPresenceProfiles.Games.Rage9RunnerTitle;
 
 public static class Rage9RunnerProvider
 {
-	public const string ProfileVersion = "v1";
+	public const string ProfileVersion = "v2";
 
 	public static readonly string[] KnownRunnerProcesses =
 	{
+		"doomsday",
 		"larp",
 		"larp-amd",
 		"darner",
@@ -116,7 +119,25 @@ public static class Rage9RunnerProvider
 	private static ulong pipelineBatchBaseline;
 	private static ulong pipelineCompiledBaseline;
 	private static ulong pipelineCachedBaseline;
+	private static string cachedRunnerLogsDir;
+	private static bool resolvedRunnerLogsDir;
+	private static DateTime nextRunnerLogPollUtc = DateTime.MinValue;
+	private static bool cachedLogCompiling;
+	private static bool cachedLogLoadingCache;
+	private static ulong cachedLogDone;
+	private static ulong cachedLogRemaining;
+	private static ulong cachedLogTotal;
+	private static ulong prevLogMade;
+	private static ulong prevLogLoaded;
+	private static bool hasPrevLogCounts;
 	private static DateTime nextScanUtc = DateTime.MinValue;
+
+	private static readonly Regex LogCompiledRegex = new Regex(
+		@"pipelines\s+compiled\s+(\d+)\s+of\s+(\d+):.*?(\d+)\s+made,\s+(\d+)\s+loaded",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+	private static readonly Regex LogMappedAtRegex = new Regex(
+		@"mapped\s+at\s+0x([0-9A-Fa-f]{8,16})",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
 	public static bool Read(IMemoryAccessor mem, PresenceSnapshot snap, string lang = "en")
 	{
@@ -151,7 +172,7 @@ public static class Rage9RunnerProvider
 			}
 
 			bool isPt = !string.IsNullOrEmpty(lang) && lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
-			bool isCompilingPipelines = TryReadPipelineProgress(mem, out ulong pipeDone, out ulong pipeRemaining, out ulong pipeTotal, out bool isLoadingCache);
+			bool isCompilingPipelines = TryReadPipelineProgress(mem, proc, out ulong pipeDone, out ulong pipeRemaining, out ulong pipeTotal, out bool isLoadingCache);
 
 			if (cachedRpBlockAddr == 0)
 			{
@@ -310,6 +331,17 @@ public static class Rage9RunnerProvider
 		pipelineBatchBaseline = 0;
 		pipelineCompiledBaseline = 0;
 		pipelineCachedBaseline = 0;
+		cachedRunnerLogsDir = null;
+		resolvedRunnerLogsDir = false;
+		nextRunnerLogPollUtc = DateTime.MinValue;
+		cachedLogCompiling = false;
+		cachedLogLoadingCache = false;
+		cachedLogDone = 0;
+		cachedLogRemaining = 0;
+		cachedLogTotal = 0;
+		prevLogMade = 0;
+		prevLogLoaded = 0;
+		hasPrevLogCounts = false;
 		nextScanUtc = DateTime.MinValue;
 	}
 
@@ -334,9 +366,9 @@ public static class Rage9RunnerProvider
 			? (isPt ? "Carregando pipelines" : "Loading pipelines")
 			: (isPt ? "Compilando pipelines" : "Compiling pipelines");
 
-		snap.Details = $"{label}: {doneStr} / {totalStr}";
-		snap.State = isPt ? $"Faltam {remStr} ({pct}%)" : $"{remStr} remaining ({pct}%)";
-		snap.LargeImageText = $"{snap.Details} · {snap.State}";
+		snap.Details = total > 0 ? $"{label}: {doneStr} / {totalStr}" : $"{label}...";
+		snap.State = total > 0 ? (isPt ? $"Faltam {remStr} ({pct}%)" : $"{remStr} remaining ({pct}%)") : null;
+		snap.LargeImageText = !string.IsNullOrWhiteSpace(snap.State) ? $"{snap.Details} · {snap.State}" : snap.Details;
 		snap.Set("pipelines_done", done);
 		snap.Set("pipelines_remaining", remaining);
 		snap.Set("pipelines_total", total);
@@ -432,7 +464,7 @@ public static class Rage9RunnerProvider
 		}
 	}
 
-	private static bool TryReadPipelineProgress(IMemoryAccessor mem, out ulong done, out ulong remaining, out ulong total, out bool isLoadingCache)
+	private static bool TryReadPipelineProgress(IMemoryAccessor mem, Process proc, out ulong done, out ulong remaining, out ulong total, out bool isLoadingCache)
 	{
 		done = 0;
 		remaining = 0;
@@ -441,7 +473,7 @@ public static class Rage9RunnerProvider
 
 		if (cachedPipelineRemainingAddr == 0 || cachedPipelineDoneAddr == 0)
 		{
-			return false;
+			return TryReadRunnerLogPipelineProgress(proc, out done, out remaining, out total, out isLoadingCache);
 		}
 
 		if (!TryReadValue(mem, cachedPipelineRemainingAddr, out ulong rawRemaining)
@@ -698,9 +730,52 @@ public static class Rage9RunnerProvider
 		{
 			try
 			{
-				if (Wow64MemoryHelper.IsProcess64Bit(h) && IntPtr.Size == 4)
+				bool is64 = Wow64MemoryHelper.IsProcess64Bit(h);
+				if (is64 && IntPtr.Size == 4)
 				{
-					return Wow64MemoryHelper.Get64BitLargestModule(h, MinGuestImageBytes, out modBase, out modSize, out _, out sections);
+					if (Wow64MemoryHelper.Get64BitLargestModule(h, MinGuestImageBytes, out modBase, out modSize, out _, out sections))
+					{
+						return true;
+					}
+				}
+				else
+				{
+					try
+					{
+						ulong bestBase = 0;
+						int bestSize = 0;
+						foreach (ProcessModule mod in proc.Modules)
+						{
+							if (mod != null && mod.ModuleMemorySize >= MinGuestImageBytes && mod.ModuleMemorySize > bestSize)
+							{
+								bestBase = (ulong)mod.BaseAddress.ToInt64();
+								bestSize = mod.ModuleMemorySize;
+							}
+						}
+
+						if (bestBase != 0)
+						{
+							modBase = bestBase;
+							modSize = bestSize;
+							Wow64MemoryHelper.TryValidate64BitPeImage(h, is64, modBase, MinGuestImageBytes, out _, out sections);
+							return true;
+						}
+					}
+					catch
+					{
+					}
+				}
+
+				if (is64 && Wow64MemoryHelper.Find64BitMappedPeImage(h, true, MinGuestImageBytes, new[] { 0x140000000UL }, out modBase, out modSize, out sections))
+				{
+					return true;
+				}
+
+				if (is64 && TryResolveRelocatedGuestBaseFromLog(proc, h, out ulong relocBase)
+					&& Wow64MemoryHelper.TryValidate64BitPeImage(h, true, relocBase, MinGuestImageBytes, out modSize, out sections))
+				{
+					modBase = relocBase;
+					return true;
 				}
 			}
 			finally
@@ -709,31 +784,306 @@ public static class Rage9RunnerProvider
 			}
 		}
 
-		try
+		return false;
+	}
+
+	private static string GetRunnerLogsDirectory(Process proc, IntPtr existingHandle)
+	{
+		if (resolvedRunnerLogsDir)
 		{
-			ulong bestBase = 0;
-			int bestSize = 0;
-			foreach (ProcessModule mod in proc.Modules)
+			return cachedRunnerLogsDir;
+		}
+
+		resolvedRunnerLogsDir = true;
+
+		string procPath = null;
+		if (existingHandle != IntPtr.Zero)
+		{
+			procPath = Wow64MemoryHelper.GetProcessImagePath(existingHandle);
+		}
+		else
+		{
+			IntPtr h = Wow64MemoryHelper.OpenProcess(0x0410, false, proc.Id);
+			if (h != IntPtr.Zero && h != new IntPtr(-1))
 			{
-				if (mod != null && mod.ModuleMemorySize >= MinGuestImageBytes && mod.ModuleMemorySize > bestSize)
+				try
 				{
-					bestBase = (ulong)mod.BaseAddress.ToInt64();
-					bestSize = mod.ModuleMemorySize;
+					procPath = Wow64MemoryHelper.GetProcessImagePath(h);
+				}
+				finally
+				{
+					Wow64MemoryHelper.CloseHandle(h);
 				}
 			}
+		}
 
-			if (bestBase != 0)
+		if (string.IsNullOrWhiteSpace(procPath))
+		{
+			return null;
+		}
+
+		try
+		{
+			string exeDir = Path.GetDirectoryName(procPath);
+			if (string.IsNullOrWhiteSpace(exeDir))
 			{
-				modBase = bestBase;
-				modSize = bestSize;
-				return true;
+				return null;
+			}
+
+			string candidate = Path.Combine(exeDir, "logs");
+			if (Directory.Exists(candidate))
+			{
+				cachedRunnerLogsDir = candidate;
+				return cachedRunnerLogsDir;
+			}
+
+			DirectoryInfo parent = Directory.GetParent(exeDir);
+			if (parent != null)
+			{
+				candidate = Path.Combine(parent.FullName, "logs");
+				if (Directory.Exists(candidate))
+				{
+					cachedRunnerLogsDir = candidate;
+					return cachedRunnerLogsDir;
+				}
 			}
 		}
 		catch
 		{
 		}
 
-		return false;
+		return null;
+	}
+
+	private static bool TryGetLatestRunnerLog(Process proc, IntPtr existingHandle, out string runDirName, out string playLogPath)
+	{
+		runDirName = null;
+		playLogPath = null;
+
+		string logsDir = GetRunnerLogsDirectory(proc, existingHandle);
+		if (string.IsNullOrWhiteSpace(logsDir))
+		{
+			return false;
+		}
+
+		DateTime minStartUtc = DateTime.UtcNow.AddHours(-12);
+		try
+		{
+			minStartUtc = proc.StartTime.ToUniversalTime().AddSeconds(-30);
+		}
+		catch
+		{
+		}
+
+		try
+		{
+			string bestDir = null;
+			DateTime bestTime = DateTime.MinValue;
+			foreach (string dir in Directory.GetDirectories(logsDir))
+			{
+				DateTime created = Directory.GetCreationTimeUtc(dir);
+				DateTime modified = Directory.GetLastWriteTimeUtc(dir);
+				DateTime ts = modified > created ? modified : created;
+				string candidateLog = Path.Combine(dir, "play.log");
+				if (File.Exists(candidateLog))
+				{
+					DateTime logMod = File.GetLastWriteTimeUtc(candidateLog);
+					if (logMod > ts)
+					{
+						ts = logMod;
+					}
+				}
+				if (ts >= minStartUtc && ts > bestTime)
+				{
+					bestTime = ts;
+					bestDir = dir;
+				}
+			}
+
+			if (string.IsNullOrWhiteSpace(bestDir))
+			{
+				return false;
+			}
+
+			runDirName = Path.GetFileName(bestDir);
+			playLogPath = Path.Combine(bestDir, "play.log");
+			return true;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private static bool TryResolveRelocatedGuestBaseFromLog(Process proc, IntPtr hProcess, out ulong candidateBase)
+	{
+		candidateBase = 0;
+
+		if (!TryGetLatestRunnerLog(proc, hProcess, out string runDirName, out string playLogPath)
+			|| string.IsNullOrWhiteSpace(playLogPath)
+			|| (runDirName != null && runDirName.EndsWith("-compile", StringComparison.OrdinalIgnoreCase))
+			|| !File.Exists(playLogPath))
+		{
+			return false;
+		}
+
+		string head = ReadFileSliceShared(playLogPath, fromEnd: false, maxBytes: 4096);
+		if (string.IsNullOrEmpty(head))
+		{
+			return false;
+		}
+
+		Match m = LogMappedAtRegex.Match(head);
+		return m.Success && ulong.TryParse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out candidateBase);
+	}
+
+	private static bool TryReadRunnerLogPipelineProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out bool isLoadingCache)
+	{
+		done = 0;
+		remaining = 0;
+		total = 0;
+		isLoadingCache = false;
+
+		if (DateTime.UtcNow < nextRunnerLogPollUtc)
+		{
+			if (cachedLogCompiling)
+			{
+				done = cachedLogDone;
+				remaining = cachedLogRemaining;
+				total = cachedLogTotal;
+				isLoadingCache = cachedLogLoadingCache;
+				return true;
+			}
+
+			return false;
+		}
+
+		nextRunnerLogPollUtc = DateTime.UtcNow.AddSeconds(1);
+		cachedLogCompiling = false;
+
+		if (!TryGetLatestRunnerLog(proc, IntPtr.Zero, out string runDirName, out string playLogPath)
+			|| string.IsNullOrWhiteSpace(runDirName)
+			|| !runDirName.EndsWith("-compile", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+
+		if (!File.Exists(playLogPath))
+		{
+			cachedLogCompiling = true;
+			cachedLogDone = 0;
+			cachedLogRemaining = 0;
+			cachedLogTotal = 0;
+			cachedLogLoadingCache = false;
+			return true;
+		}
+
+		string tail = ReadFileSliceShared(playLogPath, fromEnd: true, maxBytes: 8192);
+		if (!string.IsNullOrEmpty(tail))
+		{
+			MatchCollection matches = LogCompiledRegex.Matches(tail);
+			if (matches.Count > 0)
+			{
+				Match last = matches[matches.Count - 1];
+				if (ulong.TryParse(last.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedDone)
+					&& ulong.TryParse(last.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedTotal)
+					&& ulong.TryParse(last.Groups[3].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedMade)
+					&& ulong.TryParse(last.Groups[4].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedLoaded)
+					&& parsedTotal >= 10UL)
+				{
+					ulong parsedRemaining = parsedTotal > parsedDone ? parsedTotal - parsedDone : 0UL;
+					if (parsedRemaining == 0UL)
+					{
+						return false;
+					}
+
+					bool loadingCache;
+					if (hasPrevLogCounts)
+					{
+						ulong deltaMade = parsedMade >= prevLogMade ? parsedMade - prevLogMade : parsedMade;
+						ulong deltaLoaded = parsedLoaded >= prevLogLoaded ? parsedLoaded - prevLogLoaded : parsedLoaded;
+						if (deltaMade > 0)
+						{
+							loadingCache = false;
+						}
+						else if (deltaLoaded > 0)
+						{
+							loadingCache = true;
+						}
+						else
+						{
+							loadingCache = parsedMade == 0 && parsedLoaded > 0;
+						}
+					}
+					else
+					{
+						loadingCache = parsedMade == 0 && parsedLoaded > 0;
+					}
+
+					prevLogMade = parsedMade;
+					prevLogLoaded = parsedLoaded;
+					hasPrevLogCounts = true;
+
+					cachedLogCompiling = true;
+					cachedLogDone = parsedDone;
+					cachedLogRemaining = parsedRemaining;
+					cachedLogTotal = parsedTotal;
+					cachedLogLoadingCache = loadingCache;
+
+					done = cachedLogDone;
+					remaining = cachedLogRemaining;
+					total = cachedLogTotal;
+					isLoadingCache = cachedLogLoadingCache;
+					return true;
+				}
+			}
+		}
+
+		cachedLogCompiling = true;
+		cachedLogDone = 0;
+		cachedLogRemaining = 0;
+		cachedLogTotal = 0;
+		cachedLogLoadingCache = false;
+		return true;
+	}
+
+	private static string ReadFileSliceShared(string path, bool fromEnd, int maxBytes)
+	{
+		try
+		{
+			using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+			{
+				long len = fs.Length;
+				if (len <= 0)
+				{
+					return string.Empty;
+				}
+
+				int toRead = (int)Math.Min(len, maxBytes);
+				if (fromEnd && len > toRead)
+				{
+					fs.Seek(-toRead, SeekOrigin.End);
+				}
+
+				byte[] buf = new byte[toRead];
+				int offset = 0;
+				while (offset < toRead)
+				{
+					int read = fs.Read(buf, offset, toRead - offset);
+					if (read <= 0)
+					{
+						break;
+					}
+					offset += read;
+				}
+
+				return Encoding.UTF8.GetString(buf, 0, offset);
+			}
+		}
+		catch
+		{
+			return null;
+		}
 	}
 
 	private static bool TryReadValue<T>(IMemoryAccessor mem, ulong address, out T value) where T : unmanaged
