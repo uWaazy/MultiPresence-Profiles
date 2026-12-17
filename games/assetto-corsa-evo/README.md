@@ -1,6 +1,6 @@
-# Assetto Corsa EVO (v1)
+# Assetto Corsa EVO (v2)
 
-- **Version**: `v1`
+- **Version**: `v2`
 - **Process**: `AssettoCorsaEVO.exe`
 - **Data source**: Shared Memory Read-Only (`Local\acevo_pmf_static` and `Local\acevo_pmf_graphics`, `#pragma pack(4)`, UTF-8)
 
@@ -36,3 +36,10 @@
 ## Notes
 
 - Shared memory is opened strictly **Read-Only** (`MemoryMappedFile.OpenExisting(..., Read)`) so the game's third-party shared-memory conflict check is never triggered.
+
+## Changes in v2
+
+- Free Roam detection by session text and session type, with its own line (label + server name, no time/lap).
+- Server name shown when it is not generic; generic names fall back to "Multiplayer".
+- "Final Lap" only appears when a total lap count is available.
+- Documented layout offsets: `TrackConfig 0xA9`, `SmVersion`, `AcVersion`, `CarCoordinates 0xC34`.

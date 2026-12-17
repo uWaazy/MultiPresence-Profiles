@@ -12,37 +12,43 @@ namespace MultiPresenceProfiles.Games.AssettoCorsaEvo;
 public static class AcEvoProvider
 {
 	public const string CanonicalGameName = "Assetto Corsa EVO";
-	public const string ProfileVersion = "v1";
+	public const string ProfileVersion = "v2";
 
 	// SPageFileStaticEvo (#pragma pack(4), size 208 bytes = 0xD0)
-	private const long OffStaticSession = 0x20;       // int32 (-1=Unknown, 0=TimeAttack, 1=Race, 2=HotStint, 3=Cruise)
-	private const long OffStaticSessionName = 0x24;   // char[33]
-	private const long OffStaticIsOnline = 0x56;      // bool
-	private const long OffStaticTrack = 0x88;         // char[33]
+	private const long OffStaticSmVersion = 0x00;        // char[15]
+	private const long OffStaticAcVersion = 0x0F;        // char[15]
+	private const long OffStaticSession = 0x20;          // int32 (-1=Unknown, 0=TimeAttack, 1=Race, 2=HotStint, 3=Cruise)
+	private const long OffStaticSessionName = 0x24;      // char[33]
+	private const long OffStaticIsOnline = 0x56;         // bool
+	private const long OffStaticTrack = 0x88;            // char[33]
+	private const long OffStaticTrackConfig = 0xA9;      // char[33]
 
 	// SPageFileGraphicEvo (#pragma pack(4))
-	private const long OffGraphPacketId = 0x00;       // int32
-	private const long OffGraphStatus = 0x04;         // int32 (0=OFF, 1=REPLAY, 2=LIVE, 3=PAUSE)
-	private const long OffGraphAirTempC = 0x75;       // int8
-	private const long OffGraphTimeHours = 0xAC;      // int32 (0..23)
-	private const long OffGraphTimeMinutes = 0xB0;    // int32 (0..59)
-	private const long OffGraphCarLocation = 0x56C;   // int32 (0=Unassigned, 1=PitLane, 2=PitEntry, 3=PitExit, 4=Track)
-	private const long OffGraphTotalLapCount = 0x950; // int32
-	private const long OffGraphCurrentPos = 0x954;    // uint32
-	private const long OffGraphTotalDrivers = 0x958;  // uint32
-	private const long OffGraphBestLapMs = 0x960;     // int32
-	private const long OffGraphIsLastLap = 0x975;     // bool
-	private const long OffGraphSessionState = 0x9AC;  // SMEvoSessionState
-	private const long OffSessPhaseName = 0x00;       // char[33]
-	private const long OffSessTimeLeftStr = 0x21;     // char[15]
-	private const long OffSessTimeLeftMs = 0x30;      // int32
-	private const long OffSessTotalLap = 0x44;        // int32
-	private const long OffSessCurrentLap = 0x48;      // int32
-	private const long OffGraphBestLapStr = 0xAF4;    // char[15]
-	private const long OffGraphCarModel = 0xC0E;      // char[33]
-	private const long OffGraphIsInPitBox = 0xC2F;    // bool
-	private const long OffGraphIsInPitLane = 0xC30;   // bool
-	private const long OffGraphActiveCars = 0xF0C;    // uint8
+	private const long OffGraphPacketId = 0x00;          // int32
+	private const long OffGraphStatus = 0x04;            // int32 (0=OFF, 1=REPLAY, 2=LIVE, 3=PAUSE)
+	private const long OffGraphAirTempC = 0x75;          // int8
+	private const long OffGraphTimeHours = 0xAC;         // int32 (0..23)
+	private const long OffGraphTimeMinutes = 0xB0;       // int32 (0..59)
+	private const long OffGraphCarLocation = 0x56C;      // int32 (0=Unassigned, 1=PitLane, 2=PitEntry, 3=PitExit, 4=Track)
+	private const long OffGraphTotalLapCount = 0x950;    // int32
+	private const long OffGraphCurrentPos = 0x954;       // uint32
+	private const long OffGraphTotalDrivers = 0x958;     // uint32
+	private const long OffGraphBestLapMs = 0x960;        // int32
+	private const long OffGraphIsLastLap = 0x975;        // bool
+	private const long OffGraphSessionState = 0x9AC;     // SMEvoSessionState (256 bytes)
+	// Not read by v2: the diagnostic free-roam position sampler that used this offset
+	// was not ported. Kept as layout documentation for future work.
+	private const long OffGraphCarCoordinates = 0xC34;   // float[60][3] (world-space X/Y/Z)
+	private const long OffSessPhaseName = 0x00;          // char[33]
+	private const long OffSessTimeLeftStr = 0x21;        // char[15]
+	private const long OffSessTimeLeftMs = 0x30;         // int32
+	private const long OffSessTotalLap = 0x44;           // int32
+	private const long OffSessCurrentLap = 0x48;         // int32
+	private const long OffGraphBestLapStr = 0xAF4;       // timing_state.best_laptime char[15]
+	private const long OffGraphCarModel = 0xC0E;         // char[33]
+	private const long OffGraphIsInPitBox = 0xC2F;       // bool
+	private const long OffGraphIsInPitLane = 0xC30;      // bool
+	private const long OffGraphActiveCars = 0xF0C;       // uint8
 
 	private static MemoryMappedFile staticFile;
 	private static MemoryMappedViewAccessor staticView;
@@ -53,7 +59,6 @@ public static class AcEvoProvider
 	private static int staleCounter;
 	private static DateTime cachedModSeasonWriteUtc = DateTime.MinValue;
 	private static string cachedModCarName;
-
 	private static readonly Regex SeasonCarRegex = new Regex(@"content[\\/]cars[\\/]([A-Za-z0-9_\-]+)[\\/]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 	private static readonly Regex SeasonPresetRegex = new Regex(@"presets[\\/]([A-Za-z0-9_\-]+)\.mechanicalcarpreset", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 	private static readonly Regex ModVersionParenRegex = new Regex(@"\s*\([^)]*\bv?\d+(?:\.\d+)+[^)]*\)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -109,6 +114,9 @@ public static class AcEvoProvider
 	{
 		try
 		{
+			bool isPt = !string.IsNullOrEmpty(lang) && lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
+			bool isEs = !string.IsNullOrEmpty(lang) && lang.StartsWith("es", StringComparison.OrdinalIgnoreCase);
+
 			if (!EnsureSharedMemoryOpen())
 			{
 				return SetMainMenu(snap, lang);
@@ -163,11 +171,12 @@ public static class AcEvoProvider
 			string trackName = FormatTrackName(rawTrack);
 			string carName = ResolveCarDisplayName(rawCarModel);
 			string sessionName = ResolveSessionName(staticSession, rawSessionName, phaseName, lang);
+			bool isFreeRoam = IsFreeRoamMode(staticSession, rawSessionName, phaseName);
 			string bestLapText = ResolveBestLapText(bestLapMs, bestLapRawStr);
 
-			bool isPt = !string.IsNullOrEmpty(lang) && lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
-			bool isEs = !string.IsNullOrEmpty(lang) && lang.StartsWith("es", StringComparison.OrdinalIgnoreCase);
 			string bestLabel = isPt ? "Melhor" : (isEs ? "Mejor" : "Best");
+			string lapWord = isPt ? "Volta" : (isEs ? "Vuelta" : "Lap");
+			string freeRoamLabel = isPt ? "Passeio Livre" : (isEs ? "Conducción Libre" : "Free Roam");
 
 			int driverCount = (int)(totalDrivers > 0 && totalDrivers <= 200 ? totalDrivers : activeCars);
 			string posText = "";
@@ -178,6 +187,7 @@ public static class AcEvoProvider
 
 			bool inPits = isInPitBox || isInPitLane || carLocation == 1;
 			int displayLap = sessionCurrentLap > 0 ? sessionCurrentLap : Math.Max(1, totalLapCount + 1);
+			bool hasLapCount = sessionTotalLaps > 0 && sessionTotalLaps < 1000;
 
 			string timeOrLap;
 			if (status == 1)
@@ -188,19 +198,21 @@ public static class AcEvoProvider
 			{
 				timeOrLap = isPt ? "Pausado" : (isEs ? "En pausa" : "Paused");
 			}
+			else if (isFreeRoam)
+			{
+				timeOrLap = null;
+			}
 			else if (inPits)
 			{
 				timeOrLap = isPt ? "Nos Boxes" : (isEs ? "En Boxes" : "In Pits");
 			}
-			else if (isLastLap)
+			else if (isLastLap && hasLapCount)
 			{
 				timeOrLap = isPt ? "Última Volta" : (isEs ? "Última Vuelta" : "Final Lap");
 			}
-			else if (sessionTotalLaps > 0 && sessionTotalLaps < 1000)
+			else if (hasLapCount)
 			{
-				timeOrLap = isPt
-					? $"Volta {displayLap}/{sessionTotalLaps}"
-					: (isEs ? $"Vuelta {displayLap}/{sessionTotalLaps}" : $"Lap {displayLap}/{sessionTotalLaps}");
+				timeOrLap = $"{lapWord} {displayLap}/{sessionTotalLaps}";
 			}
 			else if (timeLeftMs > 1000 && timeLeftMs < 86400000)
 			{
@@ -212,22 +224,42 @@ public static class AcEvoProvider
 			}
 			else
 			{
-				timeOrLap = isPt ? $"Volta {displayLap}" : (isEs ? $"Vuelta {displayLap}" : $"Lap {displayLap}");
+				timeOrLap = $"{lapWord} {displayLap}";
 			}
 
-			string modeLabel = isOnline ? "Multiplayer" : "Single Player";
-			var line1Parts = new List<string>(4) { $"{sessionName} \u2022 {modeLabel}" };
-			if (!string.IsNullOrEmpty(posText))
+			string modeLabel = isFreeRoam ? freeRoamLabel : (isOnline ? "Multiplayer" : "Single Player");
+			string sessionAndMode = isFreeRoam
+				? (string.Equals(sessionName, freeRoamLabel, StringComparison.OrdinalIgnoreCase)
+					? freeRoamLabel
+					: $"{freeRoamLabel} \u2022 {sessionName}")
+				: $"{sessionName} \u2022 {modeLabel}";
+
+			var line1Parts = new List<string>(6);
+			if (isFreeRoam)
 			{
-				line1Parts.Add(posText);
+				line1Parts.Add(freeRoamLabel);
+				string freeRoamState = status == 3 || status == 1 ? timeOrLap : null;
+				if (!string.IsNullOrWhiteSpace(freeRoamState))
+				{
+					line1Parts.Add(freeRoamState);
+				}
+				line1Parts.Add(isOnline ? ResolveFreeRoamServerLabel(rawSessionName) : "Single Player");
 			}
-			if (!string.IsNullOrEmpty(timeOrLap))
+			else
 			{
-				line1Parts.Add(timeOrLap);
-			}
-			if (!string.IsNullOrEmpty(bestLapText))
-			{
-				line1Parts.Add($"{bestLabel}: {bestLapText}");
+				line1Parts.Add(sessionAndMode);
+				if (!string.IsNullOrEmpty(posText))
+				{
+					line1Parts.Add(posText);
+				}
+				if (!string.IsNullOrEmpty(timeOrLap))
+				{
+					line1Parts.Add(timeOrLap);
+				}
+				if (!string.IsNullOrEmpty(bestLapText))
+				{
+					line1Parts.Add($"{bestLabel}: {bestLapText}");
+				}
 			}
 
 			var tooltipParts = new List<string>(4) { trackName };
@@ -244,9 +276,12 @@ public static class AcEvoProvider
 				tooltipParts.Add($"{bestLabel}: {bestLapText}");
 			}
 
-			snap.Details = string.Join(" | ", line1Parts);
-			snap.State = !string.IsNullOrWhiteSpace(carName) ? $"{carName} \u2022 {trackName}" : trackName;
 			snap.LargeImageText = $"{string.Join(" \u2022 ", tooltipParts)} \u2014 {CanonicalGameName}";
+
+			snap.Details = string.Join(" | ", line1Parts);
+			snap.State = !string.IsNullOrWhiteSpace(carName)
+				? $"{carName} \u2022 {trackName}"
+				: trackName;
 
 			snap.Set("car", carName);
 			snap.Set("track", trackName);
@@ -290,7 +325,7 @@ public static class AcEvoProvider
 
 		Reset();
 
-		// Open strictly Read-Only so AC EVO never triggers its shared memory conflict check
+		// Open strictly Read-Only (never CreateOrOpen) so AC EVO never triggers its 3rd-party shared memory conflict check
 		staticFile = TryOpenAny(new[] { @"Local\acevo_pmf_static", "acevo_pmf_static" });
 		graphicsFile = TryOpenAny(new[] { @"Local\acevo_pmf_graphics", "acevo_pmf_graphics" });
 
@@ -362,29 +397,85 @@ public static class AcEvoProvider
 		bool isPt = !string.IsNullOrEmpty(lang) && lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
 		bool isEs = !string.IsNullOrEmpty(lang) && lang.StartsWith("es", StringComparison.OrdinalIgnoreCase);
 
+		if (staticSession == 3)
+		{
+			return isPt ? "Passeio Livre" : (isEs ? "Conducción Libre" : "Free Roam");
+		}
+
 		string[] candidates = new[] { rawSessionName, phaseName };
 		foreach (string candidate in candidates)
 		{
 			if (string.IsNullOrWhiteSpace(candidate)) continue;
 			string lower = candidate.ToLowerInvariant();
 			if (lower.Contains("qual")) return isPt ? "Classificação" : (isEs ? "Clasificación" : "Qualifying");
-			if (lower.Contains("pract") || lower.Contains("free")) return isPt ? "Treino Livre" : (isEs ? "Práctica Libre" : "Practice");
+			if (lower.Contains("pract")) return isPt ? "Treino Livre" : (isEs ? "Práctica Libre" : "Practice");
 			if (lower.Contains("race")) return isPt ? "Corrida" : (isEs ? "Carrera" : "Race");
 			if (lower.Contains("hotlap")) return "Hotlap";
 			if (lower.Contains("hotstint") || lower.Contains("hot_stint") || lower.Contains("hot stint")) return "Hotstint";
 			if (lower.Contains("time")) return "Time Attack";
 			if (lower.Contains("drift")) return "Drift";
-			if (lower.Contains("cruise")) return isPt ? "Passeio Livre" : (isEs ? "Conducción Libre" : "Free Roam");
+			if (IsFreeRoamText(candidate)) return isPt ? "Passeio Livre" : (isEs ? "Conducción Libre" : "Free Roam");
+			if (lower.Contains("free")) return isPt ? "Treino Livre" : (isEs ? "Práctica Libre" : "Practice");
 		}
 
+		// ACEVO_SESSION_TYPE: 0=TIME_ATTACK, 1=RACE, 2=HOT_STINT, 3=CRUISE
 		switch (staticSession)
 		{
 			case 0: return isPt ? "Treino Livre" : (isEs ? "Práctica Libre" : "Practice");
 			case 1: return isPt ? "Corrida" : (isEs ? "Carrera" : "Race");
 			case 2: return "Hotstint";
-			case 3: return isPt ? "Passeio Livre" : (isEs ? "Conducción Libre" : "Free Roam");
 			default: return isPt ? "Na Pista" : (isEs ? "En Pista" : "On Track");
 		}
+	}
+
+	private static bool IsFreeRoamMode(int staticSession, string rawSessionName, string phaseName)
+	{
+		return staticSession == 3 || IsFreeRoamText(rawSessionName) || IsFreeRoamText(phaseName);
+	}
+
+	private static bool IsFreeRoamText(string value)
+	{
+		if (string.IsNullOrWhiteSpace(value))
+		{
+			return false;
+		}
+
+		string normalized = value.Trim().ToLowerInvariant().Replace('_', ' ').Replace('-', ' ');
+		return normalized.Contains("cruise")
+			|| normalized.Contains("free roam")
+			|| normalized.Contains("freeroam")
+			|| normalized.Contains("open world");
+	}
+
+	private static string ResolveFreeRoamServerLabel(string rawSessionName)
+	{
+		if (string.IsNullOrWhiteSpace(rawSessionName))
+		{
+			return "Multiplayer";
+		}
+
+		string candidate = rawSessionName.Trim();
+		string normalized = candidate.ToLowerInvariant().Replace('_', ' ').Replace('-', ' ');
+		// The provider does not read a dedicated server-name field, so only use non-generic session names.
+		if (normalized == "cruise"
+			|| normalized == "free roam"
+			|| normalized == "freeroam"
+			|| normalized == "open world"
+			|| normalized == "single player"
+			|| normalized == "multiplayer"
+			|| normalized == "online"
+			|| normalized == "offline"
+			|| normalized == "race"
+			|| normalized == "practice"
+			|| normalized == "qualifying"
+			|| normalized == "time attack"
+			|| normalized == "hot stint"
+			|| normalized == "hotstint")
+		{
+			return "Multiplayer";
+		}
+
+		return candidate;
 	}
 
 	private static string FormatTrackName(string raw)
@@ -406,7 +497,11 @@ public static class AcEvoProvider
 			}
 		}
 
-		return trimmed.Contains(" ") ? trimmed : PrettifySlug(trimmed);
+		if (trimmed.Contains(" "))
+		{
+			return trimmed;
+		}
+		return PrettifySlug(trimmed);
 	}
 
 	private static string ResolveCarDisplayName(string rawCarModel)
@@ -579,7 +674,11 @@ public static class AcEvoProvider
 				break;
 			}
 		}
-		return cleaned.Contains(" ") ? cleaned : PrettifySlug(cleaned);
+		if (cleaned.Contains(" "))
+		{
+			return cleaned;
+		}
+		return PrettifySlug(cleaned);
 	}
 
 	private static string PrettifySlug(string raw)
@@ -591,7 +690,11 @@ public static class AcEvoProvider
 		TextInfo ti = CultureInfo.InvariantCulture.TextInfo;
 		foreach (string p in parts)
 		{
-			if (UppercaseTokens.Contains(p) || (p.Length <= 2 && char.IsDigit(p[0])))
+			if (UppercaseTokens.Contains(p))
+			{
+				formatted.Add(p.ToUpperInvariant());
+			}
+			else if (p.Length <= 2 && char.IsDigit(p[0]))
 			{
 				formatted.Add(p.ToUpperInvariant());
 			}
