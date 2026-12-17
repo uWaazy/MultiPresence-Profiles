@@ -1,6 +1,6 @@
-# RAGE 9 Console Runner Title (v2)
+# RAGE 9 Console Runner Title (v3)
 
-- **Version**: `v2`
+- **Version**: `v3`
 - **Host runners**: `doomsday.exe`, `larp.exe`, `larp-amd.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
 - **Method**: Runner-agnostic guest PE discovery (PEB `InLoadOrderModuleList` + manual `VirtualAlloc` PE header probing + ASLR relocation log fallback) + RIP-relative AOB signatures inside `.text`
 
@@ -27,3 +27,11 @@ Populate the public static dictionaries at startup to map engine hashes to custo
 - `Rage9RunnerProvider.MissionCatalog`
 
 Raw hashes are also exposed on `PresenceSnapshot.Tokens` (`region_hash`, `radio_hash`, `mission_hash`, `pipelines_done`, `pipelines_remaining`, `pipelines_total`, `pipelines_pct`, `pipelines_mode`).
+
+## Changes in v3
+
+- Mission and region names resolved via CText/GXT2, with a built-in region catalog.
+- Dynamic location from interior and HUD area names.
+- Radio track info: current song and artist with rotation; radio is hidden when off, and suppressed during missions.
+- Random events shown with their own name.
+- Pipeline progress split into Compiling / Loading / Compiling shaders, with log readers for prepare, launcher and play logs.

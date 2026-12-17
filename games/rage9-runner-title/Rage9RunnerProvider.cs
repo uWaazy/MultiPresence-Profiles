@@ -11,7 +11,8 @@ namespace MultiPresenceProfiles.Games.Rage9RunnerTitle;
 
 public static class Rage9RunnerProvider
 {
-	public const string ProfileVersion = "v2";
+	public const string ProfileVersion = "v3";
+	public const string CanonicalGameName = "Rage9 Runner Title";
 
 	public static readonly string[] KnownRunnerProcesses =
 	{
@@ -40,6 +41,12 @@ public static class Rage9RunnerProvider
 	private const string RadioManagerPattern = "48 89 CF 48 8B 0D ?? ?? ?? ?? 48 89 D6 E8 ?? ?? ?? ?? 31 C9 48 39 F8 0F 95 C1 C5 FA 10 44 8E 08";
 	private const string RadioEmitterPattern = "8B 89 A0 0F 00 00 48 8B 96 A8 0F 00 00 E8 36 00 00 00 48 85 C0 74 09 80 B8 D7 03 00 00 00";
 	private const string MissionBlockPattern = "48 8D 05 ?? ?? ?? ?? 4C 8D 15 ?? ?? ?? ?? 44 89 4C 24 20 45 89 CC B9 B1 96 4D 1E";
+	private const string ActiveMissionPattern = "89 05 ?? ?? ?? ?? C7 05 ?? ?? ?? ?? 10 00 00 00 C5 F8 11 35 ?? ?? ?? ?? C5 F8 11 35 ?? ?? ?? ?? C5 F8 11 35";
+	private const string CTextPoolPattern = "56 48 83 EC 20 89 CE 48 8D 0D ?? ?? ?? ?? 89 F2 E8 ?? ?? ?? ?? 84 C0 74 24 48 8D 0D";
+	private const string InteriorPlacePattern = "8B 05 ?? ?? ?? ?? 89 02 8B 05 ?? ?? ?? ?? 41 89 00 C3 CC CC CC CC CC CC CC CC CC CC CC CC CC CC 8B 41 20 89 02 8B 41 24 41 89 00 C3";
+	private const string HudAreaNamePattern = "56 57 48 83 EC 38 48 89 CF 48 8D 05 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? E8 FD 1A 00 00 B9 D0 04 00 00";
+	// No StoryProgress / StatsMgr patterns: their only consumers (story % display and the
+	// shared-stats export) are intentionally not part of v3, so the patterns stay out too.
 
 	// Runner main-module AOB for live pipeline compilation & cache loading counters
 	private const string RunnerPipelinePattern = "48 8B 05 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 45 31 E4 48 89 5D ?? 48 29 D9 BB 00 00 00 00 48 0F 43 D9 48 89 5D ?? 48 8B 15 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ??";
@@ -74,15 +81,34 @@ public static class Rage9RunnerProvider
 	private const uint ActivityRacing = 0xBB9E9DC9u;
 	private const uint ActivityShopping = 0x7D797E4Au;
 
-	// Radio SwissTable & emitter offsets
+	// Ped hashes
+	private const uint PedJasonAndLucia = 0x0AF1033Cu;
+	private const uint PedJason = 0xBE28B65Eu;
+	private const uint PedLucia = 0x188B78E7u;
+
+	// RadioStationManager, SwissTable & audRadioStation offsets
+	private const ulong OffRadioActiveVehicleStation = 0xF60;
+	private const ulong OffRadioActiveVehiclePlayer = 0xF80;
+	private const ulong OffRadioVehicleStateId = 0xFBC;
+	private const ulong OffRadioVehiclePlayingFlag = 0x1000;
 	private const ulong OffRadioBucketsCount = 0xFA0;
 	private const ulong OffRadioBucketsPtr = 0xFA8;
 	private const ulong OffEmitterActiveStation = 0x1C0;
 	private const ulong OffEmitterIsPlaying = 0x3D7;
+	private const ulong OffStationTrackListCount = 0x14;
+	private const ulong OffStationTrackListsPtr = 0x18;
 	private const ulong OffStationMetadataPtr = 0x360;
 	private const ulong OffStationMetadataHash = 0x08;
+	private const ulong OffTrackListState = 0x54;
+	private const ulong OffTrackListType = 0x90;
+	private const ulong OffTrackListInfoPtr = 0xC0;
+	private const ulong OffTrackInfoId = 0x04;
 	private const ulong OffEntityMgrLocalSlot = 0x20;
 	private const ulong OffLocalSlotKey = 0x60;
+
+	private const uint CustomRadioHashMin = 0xBEBE3000u;
+	private const uint CustomRadioHashMax = 0xBEBE3FFFu;
+
 	private const ulong SecondaryMissionSlotDelta = 0x18;
 
 	public sealed class LocalizedLabel
@@ -99,9 +125,37 @@ public static class Rage9RunnerProvider
 		public string Get(bool isPt) => isPt ? Pt : En;
 	}
 
-	// Host integrators can populate these hash catalogs at startup
+	private sealed class RadioPlaybackInfo
+	{
+		public string StationName { get; set; }
+		public string SongTitle { get; set; }
+		public string ArtistName { get; set; }
+		public string FormattedTrack { get; set; }
+		public bool IsCustomRadio { get; set; }
+	}
+
+	private struct CTextTableEntry
+	{
+		public uint BucketCount;
+		public ulong BucketsPtr;
+	}
+
+	// Host integrators can populate these hash catalogs at startup; RegionCatalog ships
+	// with the 10 known regions and learns any other region name from the text tables.
 	public static readonly Dictionary<uint, string> CharacterCatalog = new Dictionary<uint, string>();
-	public static readonly Dictionary<uint, string> RegionCatalog = new Dictionary<uint, string>();
+	public static readonly Dictionary<uint, string> RegionCatalog = new Dictionary<uint, string>
+	{
+		{ 0x62E1DE69u, "Ambrosia" },
+		{ 0xDAFE95F8u, "Gellhorn" },
+		{ 0x79434940u, "Grassrivers" },
+		{ 0xB6A97EF1u, "Hamlet" },
+		{ 0x4C5485C1u, "Leonida Keys" },
+		{ 0x5E013A3Eu, "Mount Kalaga" },
+		{ 0x0431EDA3u, "Port Gellhorn" },
+		{ 0x39F7C4BBu, "Vice Beach" },
+		{ 0xC78CFABCu, "Vice City" },
+		{ 0xA524599Bu, "Watson Bay" }
+	};
 	public static readonly Dictionary<uint, string> RadioStationCatalog = new Dictionary<uint, string>();
 	public static readonly Dictionary<uint, LocalizedLabel> MissionCatalog = new Dictionary<uint, LocalizedLabel>();
 
@@ -131,12 +185,53 @@ public static class Rage9RunnerProvider
 	private static ulong prevLogLoaded;
 	private static bool hasPrevLogCounts;
 	private static DateTime nextScanUtc = DateTime.MinValue;
+	private static ulong cachedActiveMissionBaseAddr;
+	private static ulong cachedCTextPoolAddr;
+	private static ulong cachedInteriorPlaceHashAddr;
+	private static ulong cachedHudAreaHashAddr;
+	private static readonly Dictionary<uint, string> CTextCache = new Dictionary<uint, string>();
+	private static readonly List<CTextTableEntry> CTextTables = new List<CTextTableEntry>();
+	private static DateTime nextCTextPoolRefreshUtc = DateTime.MinValue;
+	private static DateTime nextCustomRadioLogPollUtc = DateTime.MinValue;
+	private static string cachedCustomRadioStation;
+	private static string cachedCustomRadioTrack;
+	private static bool cachedCustomRadioPlaying;
+	private static string lastKnownOutsideArea;
+	private static string lastKnownOutsideRegion;
+	private static DateTime nextRunnerPipelineScanUtc = DateTime.MinValue;
 
 	private static readonly Regex LogCompiledRegex = new Regex(
 		@"pipelines\s+compiled\s+(\d+)\s+of\s+(\d+):.*?(\d+)\s+made,\s+(\d+)\s+loaded",
 		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 	private static readonly Regex LogMappedAtRegex = new Regex(
 		@"mapped\s+at\s+0x([0-9A-Fa-f]{8,16})",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+	private enum CompileKind
+	{
+		None = 0,
+		CompilingPipelines = 1,
+		LoadingPipelines = 2,
+		CompilingShaders = 3
+	}
+
+	private static readonly Regex CustomRadioTunedRegex = new Regex(
+		@"custom-radio:\s*tuned to \[([^\]]+)\]",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+	private static readonly Regex CustomRadioNowPlayingRegex = new Regex(
+		@"custom-radio spotify:\s*now playing \[([^\]]+)\]",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+	private static readonly Regex HostPipelineBeingMadeRegex = new Regex(
+		@"without\s+a\s+host\s+pipeline\s+\((\d+)\s+being\s+made\)",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+	private static readonly Regex VodkaShaderProgressRegex = new Regex(
+		@"(?:\[stdout\]\s*)?PROGRESS\s+(\d+)\s*/\s*(\d+)",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+	private static readonly Regex ShaderTranslatedProgressRegex = new Regex(
+		@"(\d+)\s+translated\s+of\s+(\d+)",
+		RegexOptions.Compiled | RegexOptions.IgnoreCase);
+	private static readonly Regex GenericRatioProgressRegex = new Regex(
+		@"(\d+)\s*(?:/|\bof\b|\bde\b)\s*(\d+)",
 		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
 	public static bool Read(IMemoryAccessor mem, PresenceSnapshot snap, string lang = "en")
@@ -172,16 +267,16 @@ public static class Rage9RunnerProvider
 			}
 
 			bool isPt = !string.IsNullOrEmpty(lang) && lang.StartsWith("pt", StringComparison.OrdinalIgnoreCase);
-			bool isCompilingPipelines = TryReadPipelineProgress(mem, proc, out ulong pipeDone, out ulong pipeRemaining, out ulong pipeTotal, out bool isLoadingCache);
+			bool isCompilingPipelines = TryReadPipelineProgress(mem, proc, out ulong pipeDone, out ulong pipeRemaining, out ulong pipeTotal, out CompileKind compileKind);
 
 			if (cachedRpBlockAddr == 0)
 			{
-				return isCompilingPipelines && SetCompilingPipelines(snap, pipeDone, pipeRemaining, pipeTotal, isLoadingCache, isPt);
+				return isCompilingPipelines && SetCompilingPipelines(snap, pipeDone, pipeRemaining, pipeTotal, compileKind, isPt);
 			}
 
 			if (!mem.TryReadBytes(cachedRpBlockAddr, 0x44, out byte[] rpBytes) || rpBytes == null || rpBytes.Length < 0x14)
 			{
-				return isCompilingPipelines && SetCompilingPipelines(snap, pipeDone, pipeRemaining, pipeTotal, isLoadingCache, isPt);
+				return isCompilingPipelines && SetCompilingPipelines(snap, pipeDone, pipeRemaining, pipeTotal, compileKind, isPt);
 			}
 
 			uint templateHash = BitConverter.ToUInt32(rpBytes, 0x00);
@@ -190,7 +285,7 @@ public static class Rage9RunnerProvider
 
 			if (isCompilingPipelines && (templateHash == 0 || templateHash == TplMenu || templateHash == TplIdle))
 			{
-				return SetCompilingPipelines(snap, pipeDone, pipeRemaining, pipeTotal, isLoadingCache, isPt);
+				return SetCompilingPipelines(snap, pipeDone, pipeRemaining, pipeTotal, compileKind, isPt);
 			}
 
 			if (templateHash == 0 && modeHash == 0)
@@ -223,87 +318,186 @@ public static class Rage9RunnerProvider
 				}
 			}
 
-			string character = characterHash != 0 && CharacterCatalog.TryGetValue(characterHash, out string chName) ? chName : null;
-			string regionName = regionHash != 0 && RegionCatalog.TryGetValue(regionHash, out string regName) ? regName : null;
+			string character = characterHash != 0 && CharacterCatalog.TryGetValue(characterHash, out string chName)
+				? chName
+				: ResolveCharacter(characterHash);
+			string regionName = ResolveRegion(mem, regionHash);
 			int chapterNum = ResolveChapterNumber(chapterHash);
 			string chapterLabel = chapterNum > 0
 				? (isPt ? $"Capítulo {chapterNum}" : $"Chapter {chapterNum}")
 				: (templateHash == TplStoryChapter ? (isPt ? "Prólogo" : "Prologue") : null);
 			string modeLabel = ResolveMode(modeHash, isPt);
-			string activityLabel = ResolveActivity(activityHash, isPt);
-			string radioStation = ReadCurrentRadioStation(mem, out uint radioHash);
-			bool hasActiveMission = TryReadActiveMission(mem, out uint missionHash, out string missionName, isPt);
+			string activityLabel = ResolveActivity(mem, activityHash, isPt);
+			TryReadDynamicLocation(mem, regionName, out string interiorName, out string hudAreaName, out string shortLocation, out string formattedLocation, isPt);
+			RadioPlaybackInfo radioInfo = ReadCurrentRadioInfo(mem, proc, out uint radioHash);
+			string radioStation = radioInfo?.StationName;
+			bool isStoryTemplate = templateHash == TplStory || templateHash == TplStoryChapter;
+			bool hasActiveMission = TryReadActiveMission(mem, out uint missionHash, out string missionName, out bool isRandomEvent, isPt, isStoryTemplate);
 
-			if (templateHash == TplMenu || templateHash == TplIdle)
+			bool hasLiveWorldState = !string.IsNullOrWhiteSpace(formattedLocation)
+				|| !string.IsNullOrWhiteSpace(interiorName)
+				|| !string.IsNullOrWhiteSpace(hudAreaName)
+				|| (hasActiveMission && !string.IsNullOrWhiteSpace(missionName))
+				|| radioInfo != null;
+
+			if ((templateHash == TplMenu || templateHash == TplIdle) && !hasLiveWorldState)
 			{
 				return SetMenuState(snap, templateHash, isPt, chapterLabel);
 			}
 
 			bool isWanted = templateHash == TplWanted;
-			bool isStory = templateHash == TplStory || templateHash == TplStoryChapter;
 
-			string details;
-			var stateParts = new List<string>(3);
+			string line1;
+			var statusParts = new List<string>(3);
 
-			if (hasActiveMission || isStory)
+			if (hasActiveMission || isStoryTemplate)
 			{
 				if (!string.IsNullOrWhiteSpace(missionName))
 				{
-					details = isPt ? $"Missão: {missionName}" : $"Mission: {missionName}";
+					line1 = isPt ? $"Missão: {missionName}" : $"Mission: {missionName}";
 				}
 				else if (!string.IsNullOrWhiteSpace(chapterLabel))
 				{
-					details = isPt ? $"{chapterLabel} · História" : $"{chapterLabel} · Story";
+					line1 = isPt ? $"{chapterLabel} · História" : $"{chapterLabel} · Story";
 				}
 				else
 				{
-					details = isPt ? "Missão da História" : "Story Mission";
+					line1 = isPt ? "Missão da História" : "Story Mission";
 				}
 
 				if (isWanted)
 				{
-					details += isPt ? " · Procurado" : " · Wanted";
+					line1 += isPt ? " · Procurado" : " · Wanted";
 				}
 
-				if (!string.IsNullOrWhiteSpace(character)) stateParts.Add(character);
-				if (!string.IsNullOrWhiteSpace(regionName)) stateParts.Add(regionName);
-				if (!string.IsNullOrWhiteSpace(radioStation)) stateParts.Add(isPt ? $"Rádio: {radioStation}" : $"Radio: {radioStation}");
-				else if (stateParts.Count < 2 && !string.IsNullOrWhiteSpace(modeLabel)) stateParts.Add(modeLabel);
+				if (!string.IsNullOrWhiteSpace(missionName) && !string.IsNullOrWhiteSpace(chapterLabel))
+				{
+					statusParts.Add(chapterLabel);
+				}
+
+				if (!string.IsNullOrWhiteSpace(character))
+				{
+					statusParts.Add(character);
+				}
+
+				if (!string.IsNullOrWhiteSpace(regionName))
+				{
+					statusParts.Add(regionName);
+				}
+			}
+			else if (isRandomEvent)
+			{
+				string eventLabel = isPt ? "Evento Aleatório" : "Random Event";
+				string eventLoc = !string.IsNullOrWhiteSpace(shortLocation) ? shortLocation : regionName;
+				line1 = !string.IsNullOrWhiteSpace(eventLoc) ? $"{eventLabel} · {eventLoc}" : eventLabel;
+
+				if (!string.IsNullOrWhiteSpace(chapterLabel))
+				{
+					statusParts.Add(chapterLabel);
+				}
+
+				if (!string.IsNullOrWhiteSpace(character))
+				{
+					statusParts.Add(character);
+				}
 			}
 			else if (isWanted)
 			{
 				string wantedText = isPt ? "Procurado pela Polícia" : "Wanted by Police";
-				details = !string.IsNullOrWhiteSpace(regionName) ? $"{wantedText} · {regionName}" : wantedText;
-				if (!string.IsNullOrWhiteSpace(character)) stateParts.Add(character);
-				if (!string.IsNullOrWhiteSpace(radioStation)) stateParts.Add(isPt ? $"Rádio: {radioStation}" : $"Radio: {radioStation}");
-				else if (!string.IsNullOrWhiteSpace(modeLabel)) stateParts.Add(modeLabel);
+				string wantedLoc = !string.IsNullOrWhiteSpace(shortLocation) ? shortLocation : regionName;
+				line1 = !string.IsNullOrWhiteSpace(wantedLoc) ? $"{wantedText} · {wantedLoc}" : wantedText;
+
+				if (!string.IsNullOrWhiteSpace(chapterLabel))
+				{
+					statusParts.Add(chapterLabel);
+				}
+
+				if (!string.IsNullOrWhiteSpace(character))
+				{
+					statusParts.Add(character);
+				}
 			}
 			else if (templateHash == TplActivity && !string.IsNullOrWhiteSpace(activityLabel))
 			{
-				details = !string.IsNullOrWhiteSpace(regionName) ? $"{activityLabel} · {regionName}" : activityLabel;
-				if (!string.IsNullOrWhiteSpace(character)) stateParts.Add(character);
-				if (!string.IsNullOrWhiteSpace(radioStation)) stateParts.Add(isPt ? $"Rádio: {radioStation}" : $"Radio: {radioStation}");
-				else if (!string.IsNullOrWhiteSpace(chapterLabel)) stateParts.Add(chapterLabel);
+				string actLoc = !string.IsNullOrWhiteSpace(shortLocation) ? shortLocation : regionName;
+				line1 = !string.IsNullOrWhiteSpace(actLoc) ? $"{activityLabel} · {actLoc}" : activityLabel;
+
+				if (!string.IsNullOrWhiteSpace(chapterLabel))
+				{
+					statusParts.Add(chapterLabel);
+				}
+
+				if (!string.IsNullOrWhiteSpace(character))
+				{
+					statusParts.Add(character);
+				}
 			}
 			else
 			{
-				string exploring = isPt ? "Explorando" : "Exploring";
-				details = !string.IsNullOrWhiteSpace(regionName) ? $"{exploring} {regionName}" : (isPt ? "Modo Livre" : "Free Roam");
-				if (!string.IsNullOrWhiteSpace(character)) stateParts.Add(character);
-				if (!string.IsNullOrWhiteSpace(radioStation)) stateParts.Add(isPt ? $"Rádio: {radioStation}" : $"Radio: {radioStation}");
-				else if (!string.IsNullOrWhiteSpace(modeLabel)) stateParts.Add(modeLabel);
+				if (!string.IsNullOrWhiteSpace(formattedLocation))
+				{
+					line1 = formattedLocation;
+				}
+				else
+				{
+					string exploring = isPt ? "Explorando" : "Exploring";
+					line1 = !string.IsNullOrWhiteSpace(regionName) ? $"{exploring} {regionName}" : (isPt ? "Modo Livre" : "Free Roam");
+				}
+
+				if (!string.IsNullOrWhiteSpace(chapterLabel))
+				{
+					statusParts.Add(chapterLabel);
+				}
+
+				if (!string.IsNullOrWhiteSpace(character))
+				{
+					statusParts.Add(character);
+				}
+
+				if (!string.IsNullOrWhiteSpace(modeLabel))
+				{
+					statusParts.Add(modeLabel);
+				}
 			}
 
-			snap.Details = details;
-			snap.State = stateParts.Count > 0 ? string.Join(" · ", stateParts) : null;
+			string statusLine = statusParts.Count > 0 ? string.Join(" · ", statusParts) : null;
+			bool suppressRadio = hasActiveMission || isStoryTemplate;
+			string radioLine = suppressRadio ? null : BuildRadioLine(radioInfo);
+			string line2 = !string.IsNullOrWhiteSpace(radioLine) ? radioLine : statusLine;
+
+			var tooltipParts = new List<string>(4);
+			if (!string.IsNullOrWhiteSpace(chapterLabel))
+			{
+				tooltipParts.Add(chapterLabel);
+			}
+			if (!string.IsNullOrWhiteSpace(regionName))
+			{
+				tooltipParts.Add(regionName);
+			}
+			if (!string.IsNullOrWhiteSpace(radioLine))
+			{
+				tooltipParts.Add(radioLine);
+			}
+			else if (!string.IsNullOrWhiteSpace(modeLabel))
+			{
+				tooltipParts.Add(modeLabel);
+			}
+
+			snap.Details = TrimDiscordLine(line1);
+			snap.State = TrimDiscordLine(line2);
+			snap.LargeImageText = TrimDiscordLine(tooltipParts.Count > 0 ? string.Join(" · ", tooltipParts) : CanonicalGameName);
 
 			snap.Set("character", character ?? "");
 			snap.Set("chapter", chapterLabel ?? "");
+			snap.Set("location", !string.IsNullOrWhiteSpace(shortLocation) ? shortLocation : (!string.IsNullOrWhiteSpace(regionName) ? regionName : "Leonida"));
 			snap.Set("region", regionName ?? "");
 			snap.Set("region_hash", regionHash != 0 ? $"0x{regionHash:X8}" : "");
 			snap.Set("mode", modeLabel ?? "");
 			snap.Set("radio", radioStation ?? "");
 			snap.Set("radio_hash", radioHash != 0 ? $"0x{radioHash:X8}" : "");
+			snap.Set("song", radioInfo?.SongTitle ?? "");
+			snap.Set("artist", radioInfo?.ArtistName ?? "");
+			snap.Set("track", radioInfo?.FormattedTrack ?? "");
 			snap.Set("mission", missionName ?? "");
 			snap.Set("mission_hash", missionHash != 0 ? $"0x{missionHash:X8}" : "");
 			snap.Set("wanted", isWanted ? "1" : "0");
@@ -314,7 +508,6 @@ public static class Rage9RunnerProvider
 			return false;
 		}
 	}
-
 	public static void Reset()
 	{
 		cachedProcessId = 0;
@@ -343,6 +536,20 @@ public static class Rage9RunnerProvider
 		prevLogLoaded = 0;
 		hasPrevLogCounts = false;
 		nextScanUtc = DateTime.MinValue;
+		cachedActiveMissionBaseAddr = 0;
+		cachedCTextPoolAddr = 0;
+		cachedInteriorPlaceHashAddr = 0;
+		cachedHudAreaHashAddr = 0;
+		CTextCache.Clear();
+		CTextTables.Clear();
+		nextCTextPoolRefreshUtc = DateTime.MinValue;
+		nextCustomRadioLogPollUtc = DateTime.MinValue;
+		cachedCustomRadioStation = null;
+		cachedCustomRadioTrack = null;
+		cachedCustomRadioPlaying = false;
+		lastKnownOutsideArea = null;
+		lastKnownOutsideRegion = null;
+		nextRunnerPipelineScanUtc = DateTime.MinValue;
 	}
 
 	private static bool SetMenuState(PresenceSnapshot snap, uint templateHash, bool isPt, string chapterLabel = null)
@@ -354,7 +561,7 @@ public static class Rage9RunnerProvider
 		return true;
 	}
 
-	private static bool SetCompilingPipelines(PresenceSnapshot snap, ulong done, ulong remaining, ulong total, bool isLoadingCache, bool isPt)
+	private static bool SetCompilingPipelines(PresenceSnapshot snap, ulong done, ulong remaining, ulong total, CompileKind kind, bool isPt)
 	{
 		CultureInfo culture = isPt ? CultureInfo.GetCultureInfo("pt-BR") : CultureInfo.InvariantCulture;
 		string doneStr = done.ToString("N0", culture);
@@ -362,9 +569,23 @@ public static class Rage9RunnerProvider
 		string remStr = remaining.ToString("N0", culture);
 		int pct = total > 0 ? (int)Math.Min(100UL, (done * 100UL) / total) : 0;
 
-		string label = isLoadingCache
-			? (isPt ? "Carregando pipelines" : "Loading pipelines")
-			: (isPt ? "Compilando pipelines" : "Compiling pipelines");
+		string label;
+		string modeTag;
+		switch (kind)
+		{
+			case CompileKind.CompilingShaders:
+				label = isPt ? "Compilando shaders" : "Compiling shaders";
+				modeTag = "shaders";
+				break;
+			case CompileKind.LoadingPipelines:
+				label = isPt ? "Carregando pipelines" : "Loading pipelines";
+				modeTag = "cache";
+				break;
+			default:
+				label = isPt ? "Compilando pipelines" : "Compiling pipelines";
+				modeTag = "compile";
+				break;
+		}
 
 		snap.Details = total > 0 ? $"{label}: {doneStr} / {totalStr}" : $"{label}...";
 		snap.State = total > 0 ? (isPt ? $"Faltam {remStr} ({pct}%)" : $"{remStr} remaining ({pct}%)") : null;
@@ -373,13 +594,17 @@ public static class Rage9RunnerProvider
 		snap.Set("pipelines_remaining", remaining);
 		snap.Set("pipelines_total", total);
 		snap.Set("pipelines_pct", pct);
-		snap.Set("pipelines_mode", isLoadingCache ? "cache" : "compile");
+		snap.Set("pipelines_mode", modeTag);
 		return true;
 	}
-
 	private static void ScanRunnerPipelineSignatures(IMemoryAccessor mem, Process proc)
 	{
-		scannedRunnerPipelines = true;
+		if (DateTime.UtcNow < nextRunnerPipelineScanUtc)
+		{
+			return;
+		}
+
+		nextRunnerPipelineScanUtc = DateTime.UtcNow.AddSeconds(5);
 
 		if (!TryGetMainModuleBounds(proc, out ulong mainBase, out int mainSize))
 		{
@@ -403,9 +628,26 @@ public static class Rage9RunnerProvider
 				cachedPipelineCompiledAddr = (ulong)((long)(match + 44) + compDisp);
 				cachedPipelineCachedAddr = (ulong)((long)(match + 51) + cacheDisp);
 			}
+
+			if (cachedPipelineRemainingAddr != 0 && cachedPipelineDoneAddr != 0)
+			{
+				scannedRunnerPipelines = true;
+			}
 		}
 	}
 
+	private static void ResetRunnerPipelineAddresses()
+	{
+		scannedRunnerPipelines = false;
+		cachedPipelineRemainingAddr = 0;
+		cachedPipelineDoneAddr = 0;
+		cachedPipelineCompiledAddr = 0;
+		cachedPipelineCachedAddr = 0;
+		pipelineBatchBaseline = 0;
+		pipelineCompiledBaseline = 0;
+		pipelineCachedBaseline = 0;
+		nextRunnerPipelineScanUtc = DateTime.UtcNow.AddSeconds(2);
+	}
 	private static void ScanGuestSignatures(IMemoryAccessor mem, Process proc)
 	{
 		nextScanUtc = DateTime.UtcNow.AddSeconds(5);
@@ -462,107 +704,838 @@ public static class Rage9RunnerProvider
 			cachedMissionPlaythroughAddr = (ulong)((long)(missionMatch + 7) + playDisp);
 			cachedMissionContentIdAddr = (ulong)((long)(missionMatch + 14) + contentDisp);
 		}
-	}
 
-	private static bool TryReadPipelineProgress(IMemoryAccessor mem, Process proc, out ulong done, out ulong remaining, out ulong total, out bool isLoadingCache)
+		ulong activeMissionMatch = FindSignatureInRange(mem, scanStart, scanLen, ActiveMissionPattern);
+		if (activeMissionMatch != 0 && TryReadValue(mem, activeMissionMatch + 36, out int amDisp))
+		{
+			cachedActiveMissionBaseAddr = (ulong)((long)(activeMissionMatch + 40) + amDisp);
+		}
+
+		ulong ctextMatch = FindSignatureInRange(mem, scanStart, scanLen, CTextPoolPattern);
+		if (ctextMatch != 0 && TryReadValue(mem, ctextMatch + 10, out int ctDisp))
+		{
+			cachedCTextPoolAddr = (ulong)((long)(ctextMatch + 14) + ctDisp);
+		}
+
+		ulong interiorMatch = FindSignatureInRange(mem, scanStart, scanLen, InteriorPlacePattern);
+		if (interiorMatch != 0 && TryReadValue(mem, interiorMatch + 10, out int intDisp))
+		{
+			cachedInteriorPlaceHashAddr = (ulong)((long)(interiorMatch + 14) + intDisp);
+		}
+
+		ulong hudAreaMatch = FindSignatureInRange(mem, scanStart, scanLen, HudAreaNamePattern);
+		if (hudAreaMatch != 0 && TryReadValue(mem, hudAreaMatch + 19, out int hudDisp))
+		{
+			ulong hudMgrBase = (ulong)((long)(hudAreaMatch + 23) + hudDisp);
+			cachedHudAreaHashAddr = hudMgrBase + 0x2B0UL;
+		}
+	}
+	private static bool TryReadPipelineProgress(IMemoryAccessor mem, Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
 	{
 		done = 0;
 		remaining = 0;
 		total = 0;
-		isLoadingCache = false;
+		kind = CompileKind.None;
 
-		if (cachedPipelineRemainingAddr == 0 || cachedPipelineDoneAddr == 0)
+		if (TryReadPrepareLogShaderProgress(proc, out done, out remaining, out total))
 		{
-			return TryReadRunnerLogPipelineProgress(proc, out done, out remaining, out total, out isLoadingCache);
+			kind = CompileKind.CompilingShaders;
+			return true;
 		}
 
-		if (!TryReadValue(mem, cachedPipelineRemainingAddr, out ulong rawRemaining)
-			|| !TryReadValue(mem, cachedPipelineDoneAddr, out ulong rawDone))
+		if (TryReadLauncherLogProgress(proc, out done, out remaining, out total, out kind))
 		{
-			return false;
+			return true;
 		}
 
-		if (rawRemaining > 5_000_000UL || rawDone > 5_000_000UL)
+		if (cachedPipelineRemainingAddr != 0 && cachedPipelineDoneAddr != 0)
 		{
-			return false;
+			if (!TryReadValue(mem, cachedPipelineRemainingAddr, out ulong rawRemaining)
+				|| !TryReadValue(mem, cachedPipelineDoneAddr, out ulong rawDone)
+				|| rawRemaining > 5_000_000UL
+				|| rawDone > 5_000_000UL)
+			{
+				ResetRunnerPipelineAddresses();
+			}
+			else
+			{
+				ulong rawCompiled = 0;
+				ulong rawCached = 0;
+				if (cachedPipelineCompiledAddr != 0 && cachedPipelineCachedAddr != 0)
+				{
+					TryReadValue(mem, cachedPipelineCompiledAddr, out rawCompiled);
+					TryReadValue(mem, cachedPipelineCachedAddr, out rawCached);
+				}
+
+				if (rawRemaining == 0)
+				{
+					pipelineBatchBaseline = rawDone;
+					pipelineCompiledBaseline = rawCompiled;
+					pipelineCachedBaseline = rawCached;
+				}
+				else
+				{
+					if (rawDone < pipelineBatchBaseline)
+					{
+						pipelineBatchBaseline = 0;
+						pipelineCompiledBaseline = 0;
+						pipelineCachedBaseline = 0;
+					}
+
+					done = rawDone - pipelineBatchBaseline;
+					remaining = rawRemaining;
+					total = done + remaining;
+
+					ulong deltaCompiled = rawCompiled >= pipelineCompiledBaseline ? rawCompiled - pipelineCompiledBaseline : rawCompiled;
+					ulong deltaCached = rawCached >= pipelineCachedBaseline ? rawCached - pipelineCachedBaseline : rawCached;
+					bool loadingCache = deltaCached > 0 && deltaCached >= deltaCompiled;
+
+					if (total >= 10UL)
+					{
+						kind = IsWindowTitleShaderMode(proc)
+							? CompileKind.CompilingShaders
+							: (loadingCache ? CompileKind.LoadingPipelines : CompileKind.CompilingPipelines);
+						return true;
+					}
+				}
+			}
 		}
 
-		ulong rawCompiled = 0;
-		ulong rawCached = 0;
-		if (cachedPipelineCompiledAddr != 0 && cachedPipelineCachedAddr != 0)
-		{
-			TryReadValue(mem, cachedPipelineCompiledAddr, out rawCompiled);
-			TryReadValue(mem, cachedPipelineCachedAddr, out rawCached);
-		}
-
-		if (rawRemaining == 0)
-		{
-			pipelineBatchBaseline = rawDone;
-			pipelineCompiledBaseline = rawCompiled;
-			pipelineCachedBaseline = rawCached;
-			return false;
-		}
-
-		if (rawDone < pipelineBatchBaseline)
-		{
-			pipelineBatchBaseline = 0;
-			pipelineCompiledBaseline = 0;
-			pipelineCachedBaseline = 0;
-		}
-
-		done = rawDone - pipelineBatchBaseline;
-		remaining = rawRemaining;
-		total = done + remaining;
-
-		ulong deltaCompiled = rawCompiled >= pipelineCompiledBaseline ? rawCompiled - pipelineCompiledBaseline : rawCompiled;
-		ulong deltaCached = rawCached >= pipelineCachedBaseline ? rawCached - pipelineCachedBaseline : rawCached;
-		isLoadingCache = deltaCached > 0 && deltaCached >= deltaCompiled;
-
-		return total >= 10UL;
+		return TryReadFallbackCompileProgress(proc, out done, out remaining, out total, out kind);
 	}
 
-	private static string ReadCurrentRadioStation(IMemoryAccessor mem, out uint stationHash)
+	private static bool TryReadFallbackCompileProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
 	{
-		stationHash = 0;
-		if (cachedRadioMgrPtrAddr == 0 || cachedEntityMgrPtrAddr == 0)
+		if (TryReadPlayLogProgress(proc, out done, out remaining, out total, out kind))
+		{
+			return true;
+		}
+
+		if (TryReadRunnerLogPipelineProgress(proc, out done, out remaining, out total, out bool isLoadingCache))
+		{
+			kind = isLoadingCache ? CompileKind.LoadingPipelines : CompileKind.CompilingPipelines;
+			return true;
+		}
+
+		return TryReadWindowTitleCompileProgress(proc, out done, out remaining, out total, out kind);
+	}
+
+	private static bool TryReadPrepareLogShaderProgress(Process proc, out ulong done, out ulong remaining, out ulong total)
+	{
+		done = 0;
+		remaining = 0;
+		total = 0;
+
+		string logsDir = GetRunnerLogsDirectory(proc, IntPtr.Zero);
+		if (string.IsNullOrWhiteSpace(logsDir))
+		{
+			return false;
+		}
+
+		string prepareLogPath = Path.Combine(logsDir, "prepare.log");
+		DateTime prepareWriteUtc;
+		try
+		{
+			if (!File.Exists(prepareLogPath))
+			{
+				return false;
+			}
+
+			prepareWriteUtc = File.GetLastWriteTimeUtc(prepareLogPath);
+			if (DateTime.UtcNow - prepareWriteUtc > TimeSpan.FromSeconds(25))
+			{
+				return false;
+			}
+
+			string playLogPath = Path.Combine(logsDir, "play.log");
+			if (File.Exists(playLogPath))
+			{
+				DateTime playWriteUtc = File.GetLastWriteTimeUtc(playLogPath);
+				if (playWriteUtc > prepareWriteUtc.AddSeconds(3))
+				{
+					return false;
+				}
+			}
+		}
+		catch
+		{
+			return false;
+		}
+
+		string tail = ReadFileSliceShared(prepareLogPath, fromEnd: true, maxBytes: 32768);
+		if (!string.IsNullOrEmpty(tail))
+		{
+			if (TryParseShaderNumbers(tail, out done, out remaining, out total))
+			{
+				return true;
+			}
+
+			MatchCollection remMatches = HostPipelineBeingMadeRegex.Matches(tail);
+			if (remMatches.Count > 0
+				&& ulong.TryParse(remMatches[remMatches.Count - 1].Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedRem)
+				&& parsedRem > 0
+				&& parsedRem <= 5_000_000UL)
+			{
+				remaining = parsedRem;
+				return true;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool TryReadLauncherLogProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
+	{
+		done = 0;
+		remaining = 0;
+		total = 0;
+		kind = CompileKind.None;
+
+		string logsDir = GetRunnerLogsDirectory(proc, IntPtr.Zero);
+		if (string.IsNullOrWhiteSpace(logsDir))
+		{
+			return false;
+		}
+
+		string launcherLogPath = Path.Combine(logsDir, "launcher.log");
+		try
+		{
+			if (!File.Exists(launcherLogPath)
+				|| DateTime.UtcNow - File.GetLastWriteTimeUtc(launcherLogPath) > TimeSpan.FromSeconds(25))
+			{
+				return false;
+			}
+		}
+		catch
+		{
+			return false;
+		}
+
+		string tail = ReadFileSliceShared(launcherLogPath, fromEnd: true, maxBytes: 32768);
+		if (string.IsNullOrEmpty(tail))
+		{
+			return false;
+		}
+
+		MatchCollection shaderMatches = VodkaShaderProgressRegex.Matches(tail);
+		MatchCollection pipeMatches = HostPipelineBeingMadeRegex.Matches(tail);
+
+		int lastShaderPos = shaderMatches.Count > 0 ? shaderMatches[shaderMatches.Count - 1].Index : -1;
+		int lastPipePos = pipeMatches.Count > 0 ? pipeMatches[pipeMatches.Count - 1].Index : -1;
+
+		if (lastPipePos > lastShaderPos && lastPipePos >= 0)
+		{
+			if (ulong.TryParse(pipeMatches[pipeMatches.Count - 1].Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong pipeRem)
+				&& pipeRem > 0
+				&& pipeRem <= 5_000_000UL)
+			{
+				remaining = pipeRem;
+				kind = CompileKind.CompilingPipelines;
+				return true;
+			}
+
+			return false;
+		}
+
+		if (lastShaderPos >= 0)
+		{
+			Match latest = shaderMatches[shaderMatches.Count - 1];
+			if (ulong.TryParse(latest.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out done)
+				&& ulong.TryParse(latest.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out total)
+				&& total >= 10UL
+				&& total <= 5_000_000UL
+				&& done < total)
+			{
+				remaining = total - done;
+				kind = CompileKind.CompilingShaders;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool TryReadPlayLogProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
+	{
+		done = 0;
+		remaining = 0;
+		total = 0;
+		kind = CompileKind.None;
+
+		string logsDir = GetRunnerLogsDirectory(proc, IntPtr.Zero);
+		if (string.IsNullOrWhiteSpace(logsDir))
+		{
+			return false;
+		}
+
+		string playLogPath = Path.Combine(logsDir, "play.log");
+		try
+		{
+			if (!File.Exists(playLogPath)
+				|| DateTime.UtcNow - File.GetLastWriteTimeUtc(playLogPath) > TimeSpan.FromSeconds(25))
+			{
+				return false;
+			}
+		}
+		catch
+		{
+			return false;
+		}
+
+		string tail = ReadFileSliceShared(playLogPath, fromEnd: true, maxBytes: 32768);
+		if (string.IsNullOrEmpty(tail))
+		{
+			return false;
+		}
+
+		MatchCollection compiledMatches = LogCompiledRegex.Matches(tail);
+		if (compiledMatches.Count > 0)
+		{
+			Match last = compiledMatches[compiledMatches.Count - 1];
+			if (ulong.TryParse(last.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedDone)
+				&& ulong.TryParse(last.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedTotal)
+				&& ulong.TryParse(last.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedMade)
+				&& ulong.TryParse(last.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedLoaded)
+				&& parsedTotal >= 10UL
+				&& parsedDone < parsedTotal)
+			{
+				done = parsedDone;
+				total = parsedTotal;
+				remaining = parsedTotal - parsedDone;
+				kind = parsedMade == 0 && parsedLoaded > 0 ? CompileKind.LoadingPipelines : CompileKind.CompilingPipelines;
+				return true;
+			}
+		}
+
+		MatchCollection hostMatches = HostPipelineBeingMadeRegex.Matches(tail);
+		if (hostMatches.Count > 0)
+		{
+			if (ulong.TryParse(hostMatches[hostMatches.Count - 1].Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedRem)
+				&& parsedRem > 0
+				&& parsedRem <= 5_000_000UL)
+			{
+				remaining = parsedRem;
+				kind = IsWindowTitleShaderMode(proc) ? CompileKind.CompilingShaders : CompileKind.CompilingPipelines;
+				return true;
+			}
+
+			return false;
+		}
+
+		if (TryParseShaderNumbers(tail, out done, out remaining, out total))
+		{
+			kind = CompileKind.CompilingShaders;
+			return true;
+		}
+
+		return false;
+	}
+
+	private static bool TryParseShaderNumbers(string tail, out ulong done, out ulong remaining, out ulong total)
+	{
+		done = 0;
+		remaining = 0;
+		total = 0;
+
+		MatchCollection progressMatches = VodkaShaderProgressRegex.Matches(tail);
+		if (progressMatches.Count > 0)
+		{
+			Match last = progressMatches[progressMatches.Count - 1];
+			if (ulong.TryParse(last.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out done)
+				&& ulong.TryParse(last.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out total)
+				&& total >= 10UL
+				&& total <= 5_000_000UL
+				&& done < total)
+			{
+				remaining = total - done;
+				return true;
+			}
+		}
+
+		MatchCollection translatedMatches = ShaderTranslatedProgressRegex.Matches(tail);
+		if (translatedMatches.Count > 0)
+		{
+			Match last = translatedMatches[translatedMatches.Count - 1];
+			if (ulong.TryParse(last.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out done)
+				&& ulong.TryParse(last.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out total)
+				&& total >= 10UL
+				&& total <= 5_000_000UL
+				&& done < total)
+			{
+				remaining = total - done;
+				return true;
+			}
+		}
+
+		done = 0;
+		total = 0;
+		return false;
+	}
+
+	private static bool IsWindowTitleShaderMode(Process proc)
+	{
+		string title = TryGetMainWindowTitle(proc);
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			return false;
+		}
+
+		return title.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0
+			&& title.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) < 0;
+	}
+
+	private static bool TryReadWindowTitleCompileProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
+	{
+		done = 0;
+		remaining = 0;
+		total = 0;
+		kind = CompileKind.None;
+
+		string title = TryGetMainWindowTitle(proc);
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			return false;
+		}
+
+		bool hasShader = title.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0;
+		bool hasPipeline = title.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("pso", StringComparison.OrdinalIgnoreCase) >= 0;
+		if (!hasShader && !hasPipeline)
+		{
+			return false;
+		}
+
+		bool hasActionVerb = title.IndexOf("compil", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("prepar", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("build", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("load", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("carreg", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("translat", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("traduz", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("warm", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("cria", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("gera", StringComparison.OrdinalIgnoreCase) >= 0;
+
+		if (!hasActionVerb)
+		{
+			return false;
+		}
+
+		Match ratio = GenericRatioProgressRegex.Match(title);
+		if (ratio.Success
+			&& ulong.TryParse(ratio.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedDone)
+			&& ulong.TryParse(ratio.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedTotal)
+			&& parsedTotal >= 10UL
+			&& parsedTotal <= 5_000_000UL
+			&& parsedDone <= parsedTotal)
+		{
+			done = parsedDone;
+			total = parsedTotal;
+			remaining = parsedTotal - parsedDone;
+		}
+
+		if (hasShader && !hasPipeline)
+		{
+			kind = CompileKind.CompilingShaders;
+			return true;
+		}
+
+		bool isLoading = title.IndexOf("load", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("carreg", StringComparison.OrdinalIgnoreCase) >= 0;
+		kind = isLoading ? CompileKind.LoadingPipelines : CompileKind.CompilingPipelines;
+		return true;
+	}
+
+	private static string TryGetMainWindowTitle(Process proc)
+	{
+		if (proc == null)
 		{
 			return null;
 		}
 
-		if (!TryReadValue(mem, cachedRadioMgrPtrAddr, out ulong mgrPtr) || mgrPtr < 0x10000
-			|| !TryReadValue(mem, cachedEntityMgrPtrAddr, out ulong entMgrPtr) || entMgrPtr < 0x10000
-			|| !TryReadValue(mem, entMgrPtr + OffEntityMgrLocalSlot, out ulong localSlotPtr) || localSlotPtr < 0x10000
-			|| !TryReadValue(mem, localSlotPtr + OffLocalSlotKey, out ulong playerKey) || playerKey == 0)
+		try
+		{
+			proc.Refresh();
+			return proc.MainWindowTitle;
+		}
+		catch
 		{
 			return null;
+		}
+	}
+	private static RadioPlaybackInfo ReadCurrentRadioInfo(IMemoryAccessor mem, Process proc, out uint stationHash)
+	{
+		stationHash = 0;
+		if (cachedRadioMgrPtrAddr == 0)
+		{
+			return null;
+		}
+
+		if (!TryReadValue(mem, cachedRadioMgrPtrAddr, out ulong mgrPtr) || mgrPtr < 0x10000)
+		{
+			return null;
+		}
+
+		ulong stationPtr = 0;
+		bool vehicleRadioActive =
+			(TryReadValue(mem, mgrPtr + OffRadioVehiclePlayingFlag, out uint vehiclePlayingFlag) && vehiclePlayingFlag != 0u)
+			|| (TryReadValue(mem, mgrPtr + OffRadioActiveVehiclePlayer, out ulong vehiclePlayerPtr) && vehiclePlayerPtr >= 0x10000)
+			|| (TryReadValue(mem, mgrPtr + OffRadioVehicleStateId, out uint vehicleStateId) && vehicleStateId != 0xFFFFFFFFu && vehicleStateId != 0u);
+
+		if (vehicleRadioActive)
+		{
+			TryReadValue(mem, mgrPtr + OffRadioActiveVehicleStation, out stationPtr);
+		}
+
+		if (stationPtr < 0x10000
+			&& TryReadEmitterState(mem, mgrPtr, out bool isEmitterPlaying, out ulong emitterStation)
+			&& isEmitterPlaying)
+		{
+			stationPtr = emitterStation;
+		}
+
+		if (stationPtr < 0x10000)
+		{
+			return null;
+		}
+
+		if (!TryReadValue(mem, stationPtr + OffStationMetadataPtr, out ulong metaPtr) || metaPtr < 0x10000)
+		{
+			return null;
+		}
+
+		if (!TryReadValue(mem, metaPtr + OffStationMetadataHash, out stationHash) || stationHash == 0)
+		{
+			return null;
+		}
+
+		if (stationHash >= CustomRadioHashMin && stationHash <= CustomRadioHashMax)
+		{
+			if (TryReadCustomRadioLog(proc, out string customStation, out string customTrack))
+			{
+				SplitArtistAndSong(customTrack, out string customArtist, out string customSong);
+				return new RadioPlaybackInfo
+				{
+					StationName = string.IsNullOrWhiteSpace(customStation) ? "Custom Radio" : customStation,
+					FormattedTrack = customSong,
+					SongTitle = customSong,
+					ArtistName = customArtist,
+					IsCustomRadio = true
+				};
+			}
+
+			return new RadioPlaybackInfo
+			{
+				StationName = "Spotify",
+				IsCustomRadio = true
+			};
+		}
+
+		string stationName = LookupCText(mem, stationHash, forceRefreshOnMiss: true);
+		if (string.IsNullOrWhiteSpace(stationName) && !RadioStationCatalog.TryGetValue(stationHash, out stationName))
+		{
+			return null;
+		}
+
+		var info = new RadioPlaybackInfo
+		{
+			StationName = stationName,
+			IsCustomRadio = false
+		};
+
+		if (TryReadNativeTrack(mem, stationPtr, out string song, out string artist))
+		{
+			info.SongTitle = song;
+			info.ArtistName = artist;
+			info.FormattedTrack = !string.IsNullOrWhiteSpace(song) ? song : artist;
+		}
+
+		return info;
+	}
+
+	private static bool TryReadEmitterState(IMemoryAccessor mem, ulong mgrPtr, out bool isPlaying, out ulong stationPtr)
+	{
+		isPlaying = false;
+		stationPtr = 0;
+
+		if (cachedEntityMgrPtrAddr == 0)
+		{
+			return false;
+		}
+
+		if (!TryReadValue(mem, cachedEntityMgrPtrAddr, out ulong entMgrPtr) || entMgrPtr < 0x10000)
+		{
+			return false;
+		}
+
+		if (!TryReadValue(mem, entMgrPtr + OffEntityMgrLocalSlot, out ulong localSlotPtr) || localSlotPtr < 0x10000)
+		{
+			return false;
+		}
+
+		if (!TryReadValue(mem, localSlotPtr + OffLocalSlotKey, out ulong playerKey) || playerKey == 0)
+		{
+			return false;
 		}
 
 		if (!TryReadValue(mem, mgrPtr + OffRadioBucketsCount, out uint bucketCount)
 			|| bucketCount == 0
 			|| bucketCount > 1024
-			|| (bucketCount & (bucketCount - 1)) != 0
-			|| !TryReadValue(mem, mgrPtr + OffRadioBucketsPtr, out ulong bucketsPtr) || bucketsPtr < 0x10000)
+			|| (bucketCount & (bucketCount - 1)) != 0)
 		{
-			return null;
+			return false;
+		}
+
+		if (!TryReadValue(mem, mgrPtr + OffRadioBucketsPtr, out ulong bucketsPtr) || bucketsPtr < 0x10000)
+		{
+			return false;
 		}
 
 		ulong emitterPtr = LookupSwissTable(mem, bucketsPtr, bucketCount, playerKey);
 		if (emitterPtr < 0x10000)
 		{
-			return null;
+			return false;
 		}
 
-		if (!TryReadValue(mem, emitterPtr + OffEmitterIsPlaying, out byte isPlaying) || isPlaying == 0
-			|| !TryReadValue(mem, emitterPtr + OffEmitterActiveStation, out ulong stationPtr) || stationPtr < 0x10000
-			|| !TryReadValue(mem, stationPtr + OffStationMetadataPtr, out ulong metaPtr) || metaPtr < 0x10000
-			|| !TryReadValue(mem, metaPtr + OffStationMetadataHash, out stationHash) || stationHash == 0)
+		if (!TryReadValue(mem, emitterPtr + OffEmitterIsPlaying, out byte playingFlag))
+		{
+			return false;
+		}
+
+		isPlaying = playingFlag != 0;
+		if (isPlaying)
+		{
+			TryReadValue(mem, emitterPtr + OffEmitterActiveStation, out stationPtr);
+		}
+
+		return true;
+	}
+
+	private static bool TryReadNativeTrack(IMemoryAccessor mem, ulong stationPtr, out string song, out string artist)
+	{
+		song = null;
+		artist = null;
+
+		if (!TryReadValue(mem, stationPtr + OffStationTrackListCount, out uint tlCount)
+			|| tlCount == 0
+			|| tlCount > 32)
+		{
+			return false;
+		}
+
+		if (!TryReadValue(mem, stationPtr + OffStationTrackListsPtr, out ulong tlArrPtr) || tlArrPtr < 0x10000)
+		{
+			return false;
+		}
+
+		for (uint i = 0; i < tlCount; i++)
+		{
+			if (!TryReadValue(mem, tlArrPtr + i * 8UL, out ulong tlPtr) || tlPtr < 0x10000)
+			{
+				continue;
+			}
+
+			if (!TryReadValue(mem, tlPtr + OffTrackListType, out uint tlType) || tlType != 1u)
+			{
+				continue;
+			}
+
+			if (!TryReadValue(mem, tlPtr + OffTrackListState, out uint tlState) || (tlState != 4u && tlState != 5u))
+			{
+				continue;
+			}
+
+			if (!TryReadValue(mem, tlPtr + OffTrackListInfoPtr, out ulong infoPtr) || infoPtr < 0x10000)
+			{
+				continue;
+			}
+
+			if (!TryReadValue(mem, infoPtr + OffTrackInfoId, out uint trackId) || trackId < 100u || trackId > 999999u)
+			{
+				continue;
+			}
+
+			string rawSong = LookupCText(mem, Joaat32(trackId.ToString(CultureInfo.InvariantCulture) + "S"));
+			string rawArtist = LookupCText(mem, Joaat32(trackId.ToString(CultureInfo.InvariantCulture) + "A"));
+			if (!string.IsNullOrWhiteSpace(rawSong) || !string.IsNullOrWhiteSpace(rawArtist))
+			{
+				song = FormatDisplayName(rawSong);
+				artist = FormatDisplayName(rawArtist);
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool TryReadCustomRadioLog(Process proc, out string station, out string track)
+	{
+		station = cachedCustomRadioStation;
+		track = cachedCustomRadioPlaying ? cachedCustomRadioTrack : null;
+
+		if (DateTime.UtcNow < nextCustomRadioLogPollUtc)
+		{
+			return !string.IsNullOrWhiteSpace(station) || !string.IsNullOrWhiteSpace(track);
+		}
+
+		nextCustomRadioLogPollUtc = DateTime.UtcNow.AddMilliseconds(1500);
+
+		string logsDir = GetRunnerLogsDirectory(proc, IntPtr.Zero);
+		if (string.IsNullOrWhiteSpace(logsDir))
+		{
+			return false;
+		}
+
+		string logPath = Path.Combine(logsDir, "custom-radio.log");
+		if (!File.Exists(logPath))
+		{
+			return false;
+		}
+
+		string tail = ReadFileSliceShared(logPath, fromEnd: true, maxBytes: 16384);
+		if (string.IsNullOrEmpty(tail))
+		{
+			return false;
+		}
+
+		string[] lines = tail.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+		string latestStation = cachedCustomRadioStation;
+		string latestTrack = cachedCustomRadioTrack;
+		bool playing = cachedCustomRadioPlaying;
+
+		foreach (string line in lines)
+		{
+			Match tuned = CustomRadioTunedRegex.Match(line);
+			if (tuned.Success)
+			{
+				latestStation = tuned.Groups[1].Value.Trim();
+				continue;
+			}
+
+			Match nowPlaying = CustomRadioNowPlayingRegex.Match(line);
+			if (nowPlaying.Success)
+			{
+				string candidate = nowPlaying.Groups[1].Value.Trim();
+				if (!IsSpotifyPlaceholder(candidate))
+				{
+					latestTrack = candidate;
+					playing = true;
+				}
+				continue;
+			}
+
+			if (line.IndexOf("must be paused", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("switched to Stock Radio", StringComparison.OrdinalIgnoreCase) >= 0)
+			{
+				playing = false;
+			}
+		}
+
+		cachedCustomRadioStation = latestStation;
+		cachedCustomRadioTrack = latestTrack;
+		cachedCustomRadioPlaying = playing;
+
+		station = cachedCustomRadioStation;
+		track = cachedCustomRadioPlaying ? cachedCustomRadioTrack : null;
+		return !string.IsNullOrWhiteSpace(station) || !string.IsNullOrWhiteSpace(track);
+	}
+
+	private static bool IsSpotifyPlaceholder(string value)
+	{
+		if (string.IsNullOrWhiteSpace(value))
+		{
+			return true;
+		}
+
+		return value.StartsWith("Connecting", StringComparison.OrdinalIgnoreCase)
+			|| value.StartsWith("Paused", StringComparison.OrdinalIgnoreCase)
+			|| value.StartsWith("Spotify Desktop", StringComparison.OrdinalIgnoreCase)
+			|| value.StartsWith("Spotify Web Player", StringComparison.OrdinalIgnoreCase);
+	}
+
+	private static void SplitArtistAndSong(string rawTrack, out string artist, out string song)
+	{
+		artist = null;
+		song = null;
+
+		if (string.IsNullOrWhiteSpace(rawTrack))
+		{
+			return;
+		}
+
+		string trimmed = rawTrack.Trim();
+		int sep = trimmed.IndexOf(" - ", StringComparison.Ordinal);
+		if (sep > 0 && sep + 3 < trimmed.Length)
+		{
+			artist = trimmed.Substring(0, sep).Trim();
+			song = trimmed.Substring(sep + 3).Trim();
+			return;
+		}
+
+		song = trimmed;
+	}
+
+	private static string BuildRadioLine(RadioPlaybackInfo info)
+	{
+		if (info == null || string.IsNullOrWhiteSpace(info.StationName))
 		{
 			return null;
 		}
 
-		return RadioStationCatalog.TryGetValue(stationHash, out string name) ? name : null;
+		// 17s cycle: 0-11s song (12s) | 12-16s artist (5s)
+		int sec = (int)(((uint)Environment.TickCount / 1000u) % 17u);
+
+		string song = !string.IsNullOrWhiteSpace(info.SongTitle) ? info.SongTitle : info.FormattedTrack;
+		string artist = info.ArtistName;
+
+		if (!string.IsNullOrWhiteSpace(song) && !string.IsNullOrWhiteSpace(artist))
+		{
+			bool showArtist = sec >= 12;
+			string focus = showArtist ? artist : song;
+			return $"\u266A {focus} / {info.StationName}";
+		}
+
+		if (!string.IsNullOrWhiteSpace(song))
+		{
+			return $"\u266A {song} / {info.StationName}";
+		}
+
+		return $"\u266A {info.StationName}";
 	}
 
+	private static string FormatDisplayName(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return null;
+		}
+
+		string trimmed = text.Trim();
+		bool hasLower = false;
+		bool hasUpper = false;
+		foreach (char ch in trimmed)
+		{
+			if (char.IsLower(ch)) hasLower = true;
+			else if (char.IsUpper(ch)) hasUpper = true;
+		}
+
+		if (hasUpper && !hasLower && trimmed.Length > 4)
+		{
+			return CultureInfo.InvariantCulture.TextInfo.ToTitleCase(trimmed.ToLowerInvariant());
+		}
+
+		return trimmed;
+	}
+
+	private static string TrimDiscordLine(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return null;
+		}
+
+		return text.Length <= 125 ? text : text.Substring(0, 122).TrimEnd() + "...";
+	}
 	private static ulong LookupSwissTable(IMemoryAccessor mem, ulong bucketsPtr, uint bucketCount, ulong key)
 	{
 		byte tag = (byte)(key & 0x7Fu);
@@ -605,17 +1578,243 @@ public static class Rage9RunnerProvider
 		return 0;
 	}
 
-	private static bool TryReadActiveMission(IMemoryAccessor mem, out uint missionHash, out string missionName, bool isPt)
+	private static string LookupCText(IMemoryAccessor mem, uint hash, bool forceRefreshOnMiss = false)
+	{
+		if (hash == 0 || cachedCTextPoolAddr == 0)
+		{
+			return null;
+		}
+
+		if (CTextCache.TryGetValue(hash, out string cached))
+		{
+			return cached;
+		}
+
+		if (CTextTables.Count == 0 || DateTime.UtcNow >= nextCTextPoolRefreshUtc)
+		{
+			RefreshCTextTables(mem);
+		}
+
+		string resolved = LookupCTextInLoadedTables(mem, hash);
+		if (resolved == null && forceRefreshOnMiss)
+		{
+			RefreshCTextTables(mem);
+			resolved = LookupCTextInLoadedTables(mem, hash);
+		}
+
+		if (!string.IsNullOrEmpty(resolved))
+		{
+			CTextCache[hash] = resolved;
+			return resolved;
+		}
+
+		return null;
+	}
+
+	private static string LookupCTextInLoadedTables(IMemoryAccessor mem, uint hash)
+	{
+		byte h2 = (byte)(hash & 0x7Fu);
+		for (int t = 0; t < CTextTables.Count; t++)
+		{
+			var tbl = CTextTables[t];
+			if (tbl.BucketCount == 0 || tbl.BucketsPtr < 0x10000)
+			{
+				continue;
+			}
+
+			uint mask = tbl.BucketCount - 1u;
+			uint bucketIdx = (hash >> 7) & mask;
+
+			for (uint step = 0; step < tbl.BucketCount; step++)
+			{
+				if (!mem.TryReadBytes(tbl.BucketsPtr + (ulong)bucketIdx * 0x110UL, 0x110, out byte[] bucket) || bucket == null || bucket.Length < 0x110)
+				{
+					break;
+				}
+
+				bool hasEmpty = false;
+				for (int s = 0; s < 16; s++)
+				{
+					byte ctrl = bucket[s];
+					if (ctrl == h2)
+					{
+						uint entryHash = BitConverter.ToUInt32(bucket, 0x10 + s * 16);
+						if (entryHash == hash)
+						{
+							ulong objPtr = BitConverter.ToUInt64(bucket, 0x18 + s * 16);
+							if (objPtr > 0x10000 && TryReadValue(mem, objPtr + 8UL, out ulong strPtr) && strPtr > 0x10000)
+							{
+								if (mem.TryReadBytes(strPtr, 128, out byte[] raw) && raw != null && raw.Length > 0)
+								{
+									int len = Array.IndexOf(raw, (byte)0);
+									if (len < 0) len = raw.Length;
+									string resolved = Encoding.UTF8.GetString(raw, 0, len).Trim();
+									if (!string.IsNullOrEmpty(resolved))
+									{
+										return resolved;
+									}
+								}
+							}
+						}
+					}
+					else if ((ctrl & 0x80) != 0)
+					{
+						hasEmpty = true;
+					}
+				}
+
+				if (hasEmpty)
+				{
+					break;
+				}
+
+				bucketIdx = (bucketIdx + 1u) & mask;
+			}
+		}
+
+		return null;
+	}
+
+	private static void RefreshCTextTables(IMemoryAccessor mem)
+	{
+		nextCTextPoolRefreshUtc = DateTime.UtcNow.AddSeconds(30);
+		CTextTables.Clear();
+
+		if (!mem.TryReadBytes(cachedCTextPoolAddr, 0x70, out byte[] pool) || pool == null || pool.Length < 0x68)
+		{
+			return;
+		}
+
+		ulong arrBase = BitConverter.ToUInt64(pool, 0x38);
+		uint stride = BitConverter.ToUInt32(pool, 0x40);
+		uint cap = BitConverter.ToUInt32(pool, 0x44);
+		ulong bitmapPtr = BitConverter.ToUInt64(pool, 0x60);
+
+		if (arrBase < 0x10000 || bitmapPtr < 0x10000 || stride == 0 || stride > 64 || cap == 0 || cap > 20000)
+		{
+			return;
+		}
+
+		int neededBytes = (int)((cap + 7u) / 8u);
+		if (!mem.TryReadBytes(bitmapPtr, neededBytes, out byte[] bitmap) || bitmap == null || bitmap.Length < neededBytes)
+		{
+			return;
+		}
+
+		for (uint i = 0; i < cap; i++)
+		{
+			if (((bitmap[i >> 3] >> (int)(i & 7u)) & 1) == 0)
+			{
+				continue;
+			}
+
+			if (!TryReadValue(mem, arrBase + (ulong)i * stride, out ulong p1) || p1 < 0x10000)
+			{
+				continue;
+			}
+
+			if (!TryReadValue(mem, p1, out ulong p2) || p2 < 0x10000)
+			{
+				continue;
+			}
+
+			if (!mem.TryReadBytes(p2, 16, out byte[] hdr) || hdr == null || hdr.Length < 16)
+			{
+				continue;
+			}
+
+			uint nb = BitConverter.ToUInt32(hdr, 0);
+			ulong bptr = BitConverter.ToUInt64(hdr, 8);
+			if (nb > 0 && nb <= 65536 && (nb & (nb - 1u)) == 0 && bptr > 0x10000)
+			{
+				CTextTables.Add(new CTextTableEntry { BucketCount = nb, BucketsPtr = bptr });
+			}
+		}
+	}
+
+	private static uint Joaat32(string text)
+	{
+		uint hash = 0;
+		for (int i = 0; i < text.Length; i++)
+		{
+			char ch = text[i];
+			if (ch >= 'A' && ch <= 'Z')
+			{
+				ch = (char)(ch + 32);
+			}
+			hash += (byte)ch;
+			hash += hash << 10;
+			hash ^= hash >> 6;
+		}
+		hash += hash << 3;
+		hash ^= hash >> 11;
+		hash += hash << 15;
+		return hash;
+	}
+	private static bool TryReadActiveMission(IMemoryAccessor mem, out uint missionHash, out string missionName, out bool isRandomEvent, bool isPt, bool isStoryTemplate)
 	{
 		missionHash = 0;
 		missionName = null;
+		isRandomEvent = false;
+
+		if (cachedActiveMissionBaseAddr != 0)
+		{
+			const int maxSlots = 16;
+			const int slotSize = 0x20;
+			if (mem.TryReadBytes(cachedActiveMissionBaseAddr, maxSlots * slotSize, out byte[] block) && block != null && block.Length >= slotSize)
+			{
+				uint fallbackHash = 0;
+				int slotCount = block.Length / slotSize;
+				for (int slot = 0; slot < slotCount; slot++)
+				{
+					int off = slot * slotSize;
+					ulong guidLo = BitConverter.ToUInt64(block, off + 0x00);
+					ulong guidHi = BitConverter.ToUInt64(block, off + 0x08);
+					uint labelHash = BitConverter.ToUInt32(block, off + 0x10);
+					bool hasActiveGuid = guidLo != 0UL || guidHi != 0UL;
+					if (labelHash == 0 || !hasActiveGuid)
+					{
+						continue;
+					}
+
+					string resolved = FormatDisplayName(LookupCText(mem, labelHash, forceRefreshOnMiss: true));
+					if (string.IsNullOrWhiteSpace(resolved) && MissionCatalog.TryGetValue(labelHash, out LocalizedLabel entry))
+					{
+						resolved = entry.Get(isPt);
+					}
+
+					if (!string.IsNullOrWhiteSpace(resolved))
+					{
+						missionHash = labelHash;
+						missionName = resolved;
+						return true;
+					}
+
+					if (fallbackHash == 0)
+					{
+						fallbackHash = labelHash;
+					}
+				}
+
+				if (fallbackHash != 0)
+				{
+					missionHash = fallbackHash;
+					if (isStoryTemplate)
+					{
+						return true;
+					}
+					isRandomEvent = true;
+					return false;
+				}
+			}
+		}
 
 		if (cachedMissionPlaythroughAddr == 0 || cachedMissionContentIdAddr == 0)
 		{
 			return false;
 		}
 
-		if (TryReadMissionSlot(mem, cachedMissionPlaythroughAddr, cachedMissionContentIdAddr, out missionHash, out missionName, isPt))
+		if (TryReadMissionSlot(mem, cachedMissionPlaythroughAddr, cachedMissionContentIdAddr, out missionHash, out missionName, isPt, isStoryTemplate))
 		{
 			return true;
 		}
@@ -626,26 +1825,33 @@ public static class Rage9RunnerProvider
 			cachedMissionContentIdAddr + SecondaryMissionSlotDelta,
 			out missionHash,
 			out missionName,
-			isPt);
+			isPt,
+			isStoryTemplate);
 	}
 
-	private static bool TryReadMissionSlot(IMemoryAccessor mem, ulong playthroughAddr, ulong contentIdAddr, out uint missionHash, out string missionName, bool isPt)
+	private static bool TryReadMissionSlot(IMemoryAccessor mem, ulong playthroughAddr, ulong contentIdAddr, out uint missionHash, out string missionName, bool isPt, bool isStoryTemplate)
 	{
 		missionHash = 0;
 		missionName = null;
 
-		if (!TryReadValue(mem, playthroughAddr, out ulong playthroughId) || playthroughId == 0
-			|| !TryReadValue(mem, contentIdAddr, out uint contentHash) || contentHash == 0)
+		if (!TryReadValue(mem, playthroughAddr, out ulong playthroughId) || playthroughId == 0)
+		{
+			return false;
+		}
+
+		if (!TryReadValue(mem, contentIdAddr, out uint contentHash) || contentHash == 0)
 		{
 			return false;
 		}
 
 		missionHash = contentHash;
-		if (MissionCatalog.TryGetValue(contentHash, out LocalizedLabel label))
+		missionName = FormatDisplayName(LookupCText(mem, contentHash, forceRefreshOnMiss: true));
+		if (string.IsNullOrWhiteSpace(missionName) && MissionCatalog.TryGetValue(contentHash, out LocalizedLabel entry))
 		{
-			missionName = label.Get(isPt);
+			missionName = entry.Get(isPt);
 		}
-		return true;
+
+		return !string.IsNullOrWhiteSpace(missionName) || isStoryTemplate;
 	}
 
 	private static int ResolveChapterNumber(uint chapterHash)
@@ -671,17 +1877,149 @@ public static class Rage9RunnerProvider
 		}
 	}
 
-	private static string ResolveActivity(uint activityHash, bool isPt)
+	private static string ResolveActivity(IMemoryAccessor mem, uint activityHash, bool isPt)
 	{
 		switch (activityHash)
 		{
 			case ActivityRacing: return isPt ? "Corrida" : "Racing";
 			case ActivityShopping: return isPt ? "Compras" : "Shopping";
 			case 0: return null;
-			default: return isPt ? "Em Atividade" : "In Activity";
+			default:
+				string fromText = FormatDisplayName(LookupCText(mem, activityHash));
+				if (!string.IsNullOrWhiteSpace(fromText))
+				{
+					return fromText;
+				}
+				return isPt ? "Em Atividade" : "In Activity";
+		}
+	}
+	private static string ResolveCharacter(uint pedHash)
+	{
+		switch (pedHash)
+		{
+			case PedJason:
+				return "Jason";
+			case PedLucia:
+				return "Lucia";
+			case PedJasonAndLucia:
+				return "Jason & Lucia";
+			default:
+				return null;
 		}
 	}
 
+	private static string ResolveRegion(IMemoryAccessor mem, uint regionHash)
+	{
+		if (regionHash == 0)
+		{
+			return null;
+		}
+
+		if (RegionCatalog.TryGetValue(regionHash, out string name))
+		{
+			return name;
+		}
+
+		string fromText = FormatDisplayName(LookupCText(mem, regionHash));
+		if (!string.IsNullOrWhiteSpace(fromText))
+		{
+			RegionCatalog[regionHash] = fromText;
+			return fromText;
+		}
+
+		return null;
+	}
+
+	private static void TryReadDynamicLocation(
+		IMemoryAccessor mem,
+		string regionName,
+		out string interiorName,
+		out string hudAreaName,
+		out string shortLocation,
+		out string formattedLocation,
+		bool isPt)
+	{
+		interiorName = null;
+		hudAreaName = null;
+		shortLocation = null;
+		formattedLocation = null;
+
+		uint interiorHash = 0;
+		if (cachedInteriorPlaceHashAddr != 0
+			&& TryReadValue(mem, cachedInteriorPlaceHashAddr, out uint rawIntHash)
+			&& rawIntHash != 0)
+		{
+			interiorHash = rawIntHash;
+			interiorName = FormatDisplayName(LookupCText(mem, interiorHash, forceRefreshOnMiss: true));
+		}
+
+		if (cachedHudAreaHashAddr != 0
+			&& TryReadValue(mem, cachedHudAreaHashAddr, out uint rawHudHash)
+			&& rawHudHash != 0)
+		{
+			hudAreaName = FormatDisplayName(LookupCText(mem, rawHudHash, forceRefreshOnMiss: true));
+		}
+
+		if (interiorHash == 0 && !string.IsNullOrWhiteSpace(hudAreaName))
+		{
+			lastKnownOutsideArea = hudAreaName;
+			lastKnownOutsideRegion = regionName;
+		}
+
+		string inCap = isPt ? "Em" : "In";
+		string inLower = inCap.ToLowerInvariant();
+
+		if (!string.IsNullOrWhiteSpace(interiorName))
+		{
+			shortLocation = interiorName;
+
+			string district = (!string.IsNullOrWhiteSpace(lastKnownOutsideArea)
+				&& !string.Equals(lastKnownOutsideArea, interiorName, StringComparison.OrdinalIgnoreCase)
+				&& (string.IsNullOrWhiteSpace(regionName) || string.IsNullOrWhiteSpace(lastKnownOutsideRegion)
+					|| string.Equals(lastKnownOutsideRegion, regionName, StringComparison.OrdinalIgnoreCase)))
+				? lastKnownOutsideArea
+				: null;
+
+			bool hasRegion = !string.IsNullOrWhiteSpace(regionName)
+				&& !string.Equals(regionName, interiorName, StringComparison.OrdinalIgnoreCase);
+			bool hasDistinctDistrict = !string.IsNullOrWhiteSpace(district)
+				&& (!hasRegion || !string.Equals(district, regionName, StringComparison.OrdinalIgnoreCase));
+
+			if (hasDistinctDistrict && hasRegion)
+			{
+				formattedLocation = $"{inCap} {interiorName}, {district}, {inLower} {regionName}";
+			}
+			else if (hasRegion)
+			{
+				formattedLocation = $"{inCap} {interiorName}, {inLower} {regionName}";
+			}
+			else if (hasDistinctDistrict)
+			{
+				formattedLocation = $"{inCap} {interiorName}, {inLower} {district}";
+			}
+			else
+			{
+				formattedLocation = $"{inCap} {interiorName}";
+			}
+
+			return;
+		}
+
+		if (!string.IsNullOrWhiteSpace(hudAreaName))
+		{
+			shortLocation = hudAreaName;
+
+			if (!string.IsNullOrWhiteSpace(regionName)
+				&& !string.Equals(hudAreaName, regionName, StringComparison.OrdinalIgnoreCase))
+			{
+				formattedLocation = $"{inCap} {hudAreaName} - {regionName}";
+			}
+			else
+			{
+				formattedLocation = $"{inCap} {hudAreaName}";
+			}
+		}
+	}
 	private static bool TryGetMainModuleBounds(Process proc, out ulong baseAddr, out int size)
 	{
 		baseAddr = 0;
@@ -775,6 +2113,14 @@ public static class Rage9RunnerProvider
 					&& Wow64MemoryHelper.TryValidate64BitPeImage(h, true, relocBase, MinGuestImageBytes, out modSize, out sections))
 				{
 					modBase = relocBase;
+					return true;
+				}
+
+				if (is64 && TryResolveLogMappedModule(proc, h, out ulong logBase, out int logSize, out List<SectionInfo> logSections))
+				{
+					modBase = logBase;
+					modSize = logSize;
+					sections = logSections;
 					return true;
 				}
 			}
@@ -937,6 +2283,45 @@ public static class Rage9RunnerProvider
 		return m.Success && ulong.TryParse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out candidateBase);
 	}
 
+	private static bool TryResolveLogMappedModule(Process proc, IntPtr hProcess, out ulong modBase, out int modSize, out List<SectionInfo> sections)
+	{
+		modBase = 0;
+		modSize = 0;
+		sections = new List<SectionInfo>();
+
+		string logsDir = GetRunnerLogsDirectory(proc, hProcess);
+		if (string.IsNullOrWhiteSpace(logsDir))
+		{
+			return false;
+		}
+
+		string[] candidates =
+		{
+			Path.Combine(logsDir, "play-out.log"),
+			Path.Combine(logsDir, "play.log"),
+			Path.Combine(logsDir, "launcher.log")
+		};
+
+		foreach (string logPath in candidates)
+		{
+			if (!File.Exists(logPath))
+			{
+				continue;
+			}
+
+			string head = ReadFileSliceShared(logPath, fromEnd: false, maxBytes: 65536);
+			Match match = LogMappedAtRegex.Match(head ?? string.Empty);
+			if (match.Success
+				&& ulong.TryParse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong candidateBase)
+				&& Wow64MemoryHelper.TryValidate64BitPeImage(hProcess, true, candidateBase, MinGuestImageBytes, out modSize, out sections))
+			{
+				modBase = candidateBase;
+				return true;
+			}
+		}
+
+		return false;
+	}
 	private static bool TryReadRunnerLogPipelineProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out bool isLoadingCache)
 	{
 		done = 0;
