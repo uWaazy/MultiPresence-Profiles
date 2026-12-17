@@ -1,74 +1,236 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO.MemoryMappedFiles;
-using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using MultiPresenceProfiles.Common;
 
 namespace MultiPresenceProfiles.Games.LeMansUltimate;
 
 public static class LeMansUltimateProvider
 {
+	public const string ProfileVersion = "v2";
 	public const string GameName = "Le Mans Ultimate";
 	public const string DiscordAppId = "1463577784394973392";
+
+	private const string FallbackCarAsset = "lmu_logo_default";
+	private const string MenuLogoAsset = "lmu_logo";
+	private const int TruncatedModelLength = 29;
+
+	private const int CarSecondsOnScreen = 10;
+	private const int TrackSecondsOnScreen = 5;
+
+	// LMUObjectOut (pack=4), offsets taken from the ctypes layout of pyLMUSharedMemory (LMU 1.5/1.6).
+	private const long ScoringOffset = 1632;
+	private const int ScoringInfoSize = 548;
+	private const int ScoringStreamSizeBytes = 12;
+	private const long VehScoringBase = ScoringOffset + ScoringInfoSize + ScoringStreamSizeBytes;
+	private const int VehScoringStride = 584;
+	private const int MaxVehicles = 104;
+
+	private const int OffTrackName = 0;
+	private const int OffSession = 64;
+	private const int OffCurrentEt = 68;
+	private const int OffEndEt = 76;
+	private const int OffMaxLaps = 84;
+	private const int OffNumVehicles = 104;
+	private const int OffGamePhase = 108;
+
+	private const int OffVehId = 0;
+	private const int OffVehName = 36;
+	private const int OffVehTotalLaps = 100;
+	private const int OffVehIsPlayer = 196;
+	private const int OffVehPlace = 199;
+	private const int OffVehClass = 200;
+	private const int OffVehFilename = 544;
+
+	private const long TelemetryOffset = 128464;
+	private const long TelemInfoBase = TelemetryOffset + 4;
+	private const int TelemStride = 1888;
+	private const int OffTelemId = 0;
+	private const int OffTelemVehicleName = 32;
+	private const int OffTelemVehicleModel = 796;
 
 	private static MemoryMappedFile mappedFile;
 	private static MemoryMappedViewAccessor accessor;
 	private static double lastEt = -1.0;
 	private static int staleCounter = 0;
 
+	private sealed class CarEntry
+	{
+		public string Asset;
+		public string Name;
+		public Dictionary<string, string> YearVariants;
+
+		public CarEntry(string asset, string name, Dictionary<string, string> yearVariants = null)
+		{
+			Asset = asset;
+			Name = name;
+			YearVariants = yearVariants;
+		}
+	}
+
+	private sealed class KeywordEntry
+	{
+		public string[] Words;
+		public string Asset;
+		public string Name;
+
+		public KeywordEntry(string asset, string name, params string[] words)
+		{
+			Words = words;
+			Asset = asset;
+			Name = name;
+		}
+	}
+
+	private static readonly Dictionary<string, CarEntry> ModelTable = new Dictionary<string, CarEntry>
+	{
+		{ "aston martin valkyrie lmh", new CarEntry("car_aston_martin_valkyrie", "Aston Martin Valkyrie") },
+		{ "toyota tr010", new CarEntry("car_toyota_gr010", "Toyota TR010") },
+		{ "cadillac v-series.r", new CarEntry("car_cadillac_v_series_r", "Cadillac V-Series.R") },
+		{ "bmw m hybrid v8", new CarEntry("car_bmw_m_hybrid_v8", "BMW M Hybrid V8") },
+		{ "genesis gmr-001", new CarEntry("car_genesis_gmr001", "Genesis GMR-001") },
+		{ "alpine a424", new CarEntry("car_alpine_a424", "Alpine A424") },
+		{ "ferrari 499p", new CarEntry("car_ferrari_499p", "Ferrari 499P") },
+		{ "peugeot 9x8", new CarEntry("car_peugeot_9x8", "Peugeot 9X8", new Dictionary<string, string> { { "2024", "car_peugeot_9x8_2024" } }) },
+		{ "mclaren 720s lmgt3 evo", new CarEntry("car_mclaren_720s_gt3", "McLaren 720S LMGT3 Evo") },
+		{ "chevrolet corvette z06 lmgt3.r", new CarEntry("car_corvette_z06_gt3", "Chevrolet Corvette Z06 LMGT3.R") },
+		{ "ferrari 296 lmgt3 evo", new CarEntry("car_ferrari_296_gt3", "Ferrari 296 LMGT3 Evo") },
+		{ "aston martin vantage amr lmgt3", new CarEntry("car_aston_martin_vantage_gt3", "Aston Martin Vantage AMR LMGT3") },
+		{ "bmw m4 lmgt3", new CarEntry("car_bmw_m4_gt3", "BMW M4 LMGT3") },
+		{ "mercedes-amg lmgt3", new CarEntry("car_mercedes_amg_gt3", "Mercedes-AMG LMGT3") },
+		{ "ford mustang lmgt3", new CarEntry("car_ford_mustang_gt3", "Ford Mustang LMGT3") },
+		{ "adess ad25 lmp3", new CarEntry("car_adess_03", "ADESS AD25 LMP3") },
+		{ "lexus rcf lmgt3", new CarEntry("car_lexus_rcf_gt3", "Lexus RC F LMGT3") },
+		{ "chevrolet camaro zl1", new CarEntry("car_nascar_zl1", "Chevrolet Camaro ZL1") },
+		{ "nascar camaro zl1", new CarEntry("car_nascar_zl1", "Chevrolet Camaro ZL1") },
+		{ "camaro zl1", new CarEntry("car_nascar_zl1", "Chevrolet Camaro ZL1") },
+		{ "oreca 07", new CarEntry("car_oreca_07_2026", "Oreca 07 Gibson", new Dictionary<string, string> { { "2023", "car_oreca_07_2023" }, { "2024", "car_oreca_07_2024" } }) }
+	};
+
+	private static readonly KeywordEntry[] KeywordFallback =
+	{
+		new KeywordEntry("car_aston_martin_valkyrie", "Aston Martin Valkyrie", "valkyrie"),
+		new KeywordEntry("car_toyota_gr010", "Toyota GR010", "gr010"),
+		new KeywordEntry("car_toyota_gr010", "Toyota TR010", "tr010"),
+		new KeywordEntry("car_cadillac_v_series_r", "Cadillac V-Series.R", "v-series"),
+		new KeywordEntry("car_bmw_m_hybrid_v8", "BMW M Hybrid V8", "bmw", "hybrid"),
+		new KeywordEntry("car_genesis_gmr001", "Genesis GMR-001", "genesis"),
+		new KeywordEntry("car_alpine_a424", "Alpine A424", "a424"),
+		new KeywordEntry("car_ferrari_499p", "Ferrari 499P", "499p"),
+		new KeywordEntry("car_peugeot_9x8", "Peugeot 9X8", "9x8"),
+		new KeywordEntry("car_porsche_963", "Porsche 963", "963"),
+		new KeywordEntry("car_glickenhaus_007", "Glickenhaus SCG 007", "glickenhaus"),
+		new KeywordEntry("car_isotta_fraschini", "Isotta Fraschini", "isotta"),
+		new KeywordEntry("car_lamborghini_sc63", "Lamborghini SC63", "sc63"),
+		new KeywordEntry("car_vanwall_680", "Vanwall Vandervell", "vanwall"),
+		new KeywordEntry("car_ford_mustang_gt3", "Ford Mustang LMGT3", "mustang"),
+		new KeywordEntry("car_mclaren_720s_gt3", "McLaren 720S LMGT3 Evo", "720s"),
+		new KeywordEntry("car_mercedes_amg_gt3", "Mercedes-AMG LMGT3", "mercedes"),
+		new KeywordEntry("car_bmw_m4_gt3", "BMW M4 LMGT3", "bmw", "m4"),
+		new KeywordEntry("car_aston_martin_vantage_gte", "Aston Martin Vantage GTE", "vantage", "gte"),
+		new KeywordEntry("car_aston_martin_vantage_gt3", "Aston Martin Vantage AMR LMGT3", "vantage"),
+		new KeywordEntry("car_corvette_c8r_gte", "Chevrolet Corvette C8.R", "corvette", "c8"),
+		new KeywordEntry("car_corvette_z06_gt3", "Chevrolet Corvette Z06 LMGT3.R", "corvette"),
+		new KeywordEntry("car_ferrari_296_gt3", "Ferrari 296 LMGT3 Evo", "296"),
+		new KeywordEntry("car_ferrari_488_gte", "Ferrari 488 GTE", "488"),
+		new KeywordEntry("car_lamborghini_huracan_gt3", "Lamborghini Huracan GT3", "huracan"),
+		new KeywordEntry("car_lexus_rcf_gt3", "Lexus RC F LMGT3", "lexus"),
+		new KeywordEntry("car_porsche_911_rsr", "Porsche 911 RSR-19", "911", "rsr"),
+		new KeywordEntry("car_porsche_911_gt3", "Porsche 911 GT3 R", "911"),
+		new KeywordEntry("car_ginetta_g61", "Ginetta G61-LT-P325-Evo", "ginetta"),
+		new KeywordEntry("car_ligier_js_p325", "Ligier JS P325", "ligier"),
+		new KeywordEntry("car_duqueine_d09", "Duqueine D09 LMP3", "duqueine"),
+		new KeywordEntry("car_adess_03", "ADESS AD25 LMP3", "adess"),
+		new KeywordEntry("car_nascar_zl1", "Chevrolet Camaro ZL1", "camaro"),
+		new KeywordEntry("car_nascar_zl1", "Chevrolet Camaro ZL1", "zl1"),
+		new KeywordEntry("car_nascar_zl1", "Chevrolet Camaro ZL1", "nascar"),
+		new KeywordEntry("car_nascar_zl1", "Chevrolet Camaro ZL1", "garage", "56"),
+		new KeywordEntry("car_oreca_07_2026", "Oreca 07 Gibson", "oreca")
+	};
+
+	private static readonly KeyValuePair<string, CarEntry>[] CarFolderMap =
+	{
+		Folder("911gt3r_2024", "car_porsche_911_gt3", "Porsche 911 GT3 R"),
+		Folder("alpine_a424_2024", "car_alpine_a424", "Alpine A424"),
+		Folder("aston_martin_valkyrie_2025", "car_aston_martin_valkyrie", "Aston Martin Valkyrie"),
+		Folder("aston_martin_vantage_amr_2023", "car_aston_martin_vantage_gte", "Aston Martin Vantage GTE"),
+		Folder("bmw_m_hybrid_v8_2023", "car_bmw_m_hybrid_v8", "BMW M Hybrid V8"),
+		Folder("bmw_m4_lmgt3_2023", "car_bmw_m4_gt3", "BMW M4 LMGT3"),
+		Folder("cadillac_v-lmdh_2023", "car_cadillac_v_series_r", "Cadillac V-Series.R"),
+		Folder("chevrolet_c8r_lm_2023", "car_corvette_c8r_gte", "Corvette C8.R"),
+		Folder("corvette_z06gt3r_2023", "car_corvette_z06_gt3", "Corvette Z06 GT3.R"),
+		Folder("ferrari_296gt3_2023", "car_ferrari_296_gt3", "Ferrari 296 LMGT3"),
+		Folder("ferrari_488gte_lm_2023", "car_ferrari_488_gte", "Ferrari 488 GTE"),
+		Folder("ferrari_499p_2023", "car_ferrari_499p", "Ferrari 499P"),
+		Folder("ford_mustang_gt3_2024", "car_ford_mustang_gt3", "Ford Mustang LMGT3"),
+		Folder("ginetta_g61evo_2025", "car_ginetta_g61", "Ginetta G61-LT-P325-Evo"),
+		Folder("isotta_tipo6_2024", "car_isotta_fraschini", "Isotta Fraschini Tipo 6"),
+		Folder("lamborghini_huracan_gt3_2024", "car_lamborghini_huracan_gt3", "Lamborghini Huracan GT3"),
+		Folder("lamborghini_sc63_2024", "car_lamborghini_sc63", "Lamborghini SC63"),
+		Folder("lexusrcf_gt3_2024", "car_lexus_rcf_gt3", "Lexus RC F LMGT3"),
+		Folder("ligier_jsp325_2025", "car_ligier_js_p325", "Ligier JS P325"),
+		Folder("mclaren_720sgt3evo_2023", "car_mclaren_720s_gt3", "McLaren 720S Evo"),
+		Folder("mercedes_amggt3evo_2025", "car_mercedes_amg_gt3", "Mercedes-AMG LMGT3"),
+		Folder("oreca_07_elms_2023", "car_oreca_07_2023", "Oreca 07 Gibson"),
+		Folder("oreca_07_lm_2023", "car_oreca_07_2023", "Oreca 07 Gibson"),
+		Folder("peugeot_9x8_2023", "car_peugeot_9x8", "Peugeot 9X8"),
+		Folder("peugeot_9x8_2024", "car_peugeot_9x8_2024", "Peugeot 9X8 2024"),
+		Folder("porsche_911rsr-19_2023", "car_porsche_911_rsr", "Porsche 911 RSR-19"),
+		Folder("porsche_963_2023", "car_porsche_963", "Porsche 963"),
+		Folder("sgc_007_2023", "car_glickenhaus_007", "Glickenhaus SCG 007"),
+		Folder("toyota_gr10_2023", "car_toyota_gr010", "Toyota GR010-Hybrid"),
+		Folder("vandervell_680_2023", "car_vanwall_680", "Vanwall Vandervell 680"),
+		Folder("oreca_07_2026", "car_oreca_07_2026", "Oreca 07 Gibson 2025/2026"),
+		Folder("vantage_amr_gt3evo_2024", "car_aston_martin_vantage_gt3", "Aston Martin Vantage GT3"),
+		Folder("duqueine_d09_lmp3", "car_duqueine_d09", "Duqueine D09 LMP3"),
+		Folder("duqueine_d09_p3", "car_duqueine_d09", "Duqueine D09 LMP3"),
+		Folder("duqueine_d09", "car_duqueine_d09", "Duqueine D09 LMP3"),
+		Folder("genesis_gmr_001", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("genesis_gmr-001", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("genesis_gmr001", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("genesis_hypercar", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("gmr_001_hypercar", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("gmr-001_hypercar", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("gmr001_hypercar", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("gmr_001", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("gmr-001", "car_genesis_gmr001", "Genesis GMR-001 Hypercar"),
+		Folder("camaro_zl1", "car_nascar_zl1", "Chevrolet Camaro ZL1"),
+		Folder("nascar_zl1", "car_nascar_zl1", "Chevrolet Camaro ZL1"),
+		Folder("chevrolet_camaro", "car_nascar_zl1", "Chevrolet Camaro ZL1"),
+		Folder("garage56", "car_nascar_zl1", "Chevrolet Camaro ZL1"),
+		Folder("garage_56", "car_nascar_zl1", "Chevrolet Camaro ZL1")
+	};
+
+	private static readonly Regex SeriesSuffix = new Regex(":[A-Za-z0-9]+$", RegexOptions.Compiled);
+	private static readonly Regex YearRegex = new Regex("\\b(20\\d{2})\\b", RegexOptions.Compiled);
+
+	private static KeyValuePair<string, CarEntry> Folder(string folder, string asset, string name)
+	{
+		return new KeyValuePair<string, CarEntry>(folder, new CarEntry(asset, name));
+	}
+
 	public static bool Read(PresenceSnapshot snap)
 	{
 		try
 		{
-			if (accessor == null)
+			if (accessor == null && !OpenSharedMemory())
 			{
-				try
-				{
-					mappedFile = MemoryMappedFile.OpenExisting("LMU_Data", MemoryMappedFileRights.Read);
-				}
-				catch
-				{
-					try
-					{
-						mappedFile = MemoryMappedFile.OpenExisting(@"Local\LMU_Data", MemoryMappedFileRights.Read);
-					}
-					catch
-					{
-						return false;
-					}
-				}
-				accessor = mappedFile.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+				return false;
 			}
 
-			// LMUObjectOut layout (pack=4):
-			// generic: 332 bytes
-			// paths: 1300 bytes (5 * 260)
-			// scoring offset: 1632 bytes
-			long scoringOffset = 1632;
-
-			// LMUScoringInfo:
-			// mTrackName: char[64] at offset 0
-			// mSession: int at offset 64
-			// mCurrentET: double at offset 68
-			// mEndET: double at offset 76
-			// mMaxLaps: int at offset 84
-			// mLapDist: double at offset 88
-			// mResultsStreamPointer: ulong at offset 96
-			// mNumVehicles: int at offset 104
-			// mGamePhase: int at offset 108
-			// ...
-			// vehScoringInfo array begins after scoringInfo (size ~532 bytes) + scoringStreamSize (12 bytes) = offset ~2176
 			byte[] trackBytes = new byte[64];
-			accessor.ReadArray(scoringOffset, trackBytes, 0, 64);
+			accessor.ReadArray(ScoringOffset + OffTrackName, trackBytes, 0, 64);
 			string rawTrackName = DecodeString(trackBytes);
 
-			int session = accessor.ReadInt32(scoringOffset + 64);
-			double currentEt = accessor.ReadDouble(scoringOffset + 68);
-			double endEt = accessor.ReadDouble(scoringOffset + 76);
-			int maxLaps = accessor.ReadInt32(scoringOffset + 84);
-			int numVehicles = accessor.ReadInt32(scoringOffset + 104);
-			int gamePhase = accessor.ReadInt32(scoringOffset + 108);
+			int session = accessor.ReadInt32(ScoringOffset + OffSession);
+			double currentEt = accessor.ReadDouble(ScoringOffset + OffCurrentEt);
+			double endEt = accessor.ReadDouble(ScoringOffset + OffEndEt);
+			int maxLaps = accessor.ReadInt32(ScoringOffset + OffMaxLaps);
+			int numVehicles = accessor.ReadInt32(ScoringOffset + OffNumVehicles);
+			int gamePhase = accessor.ReadByte(ScoringOffset + OffGamePhase);
 
 			if (currentEt == lastEt)
 			{
@@ -81,76 +243,52 @@ public static class LeMansUltimateProvider
 			}
 
 			snap.DiscordAppId = DiscordAppId;
-			
 
-			// Check if in menu or game is not rendering
 			if (staleCounter > 3 || numVehicles <= 0 || string.IsNullOrWhiteSpace(rawTrackName))
 			{
-				snap.State = "In Main Menu";
-				snap.Details = snap.State;
-				snap.State = null;
-				snap.LargeImageKey = "lmu_logo";
-				snap.LargeImageText = "Le Mans Ultimate";
-				snap.SmallImageKey = null;
-				snap.SmallImageText = null;
-				return true;
+				return SetMenu(snap);
 			}
-
-			// Walk vehScoringInfo to find player
-			// VehicleScoringInfoV01 struct stride in LMU: ~232 bytes
-			long vehScoringBase = scoringOffset + 532 + 12;
-			int vehStride = 232;
 
 			int playerPlace = 1;
 			int playerTotalLaps = 0;
-			string rawVehicleName = "";
+			int playerId = 0;
+			string rawEntryName = "";
 			string rawVehicleClass = "";
 			string rawVehFilename = "";
 			bool playerFound = false;
 
-			List<Tuple<string, int, bool>> vehicles = new List<Tuple<string, int, bool>>();
+			var vehicles = new List<Tuple<string, int, bool>>();
 
-			int safeVehCount = Math.Min(numVehicles, 104);
+			int safeVehCount = Math.Min(numVehicles, MaxVehicles);
 			for (int i = 0; i < safeVehCount; i++)
 			{
-				long vehOffset = vehScoringBase + (i * vehStride);
-				if (vehOffset + vehStride > accessor.Capacity)
+				long vehOffset = VehScoringBase + ((long)i * VehScoringStride);
+				if (vehOffset + VehScoringStride > accessor.Capacity)
 				{
 					break;
 				}
 
-				byte[] nameBytes = new byte[64];
-				accessor.ReadArray(vehOffset + 36, nameBytes, 0, 64);
-				string vName = DecodeString(nameBytes);
-
-				short totalLaps = accessor.ReadInt16(vehOffset + 100);
-				bool isPlayer = accessor.ReadBoolean(vehOffset + 168);
-				byte place = accessor.ReadByte(vehOffset + 171);
-
-				byte[] classBytes = new byte[32];
-				accessor.ReadArray(vehOffset + 172, classBytes, 0, 32);
-				string vClass = DecodeString(classBytes);
-
-				byte[] fileBytes = new byte[32];
-				accessor.ReadArray(vehOffset + 224, fileBytes, 0, 32);
-				string vFile = DecodeString(fileBytes);
+				bool isPlayer = accessor.ReadBoolean(vehOffset + OffVehIsPlayer);
+				byte place = accessor.ReadByte(vehOffset + OffVehPlace);
+				string vClass = ReadFixedString(vehOffset + OffVehClass, 32);
 
 				vehicles.Add(Tuple.Create(vClass, (int)place, isPlayer));
 
-				if (isPlayer)
+				if (isPlayer && !playerFound)
 				{
 					playerFound = true;
 					playerPlace = place;
-					playerTotalLaps = totalLaps;
-					rawVehicleName = vName;
+					playerTotalLaps = accessor.ReadInt16(vehOffset + OffVehTotalLaps);
+					playerId = accessor.ReadInt32(vehOffset + OffVehId);
+					rawEntryName = ReadFixedString(vehOffset + OffVehName, 64);
 					rawVehicleClass = vClass;
-					rawVehFilename = vFile;
+					rawVehFilename = ReadFixedString(vehOffset + OffVehFilename, 32);
 				}
 			}
 
-			if (!playerFound && vehicles.Count > 0)
+			if (!playerFound)
 			{
-				rawVehicleName = "Le Mans Ultimate";
+				return SetMenu(snap);
 			}
 
 			int classCars = 0;
@@ -177,16 +315,19 @@ public static class LeMansUltimateProvider
 				}
 			}
 
+			string entryName = SeriesSuffix.Replace(rawEntryName ?? "", "").Trim();
+			string vehicleModel = ReadPlayerVehicleModel(playerId, rawEntryName);
+			string vehicleYear = ExtractYear(entryName);
+
+			ResolveCar(vehicleModel, vehicleYear, entryName, rawVehFilename, rawVehicleClass, out string carAsset, out string carName);
+
 			string trackName = NormalizeTrackName(rawTrackName);
-			string carName = ResolveCarName(rawVehicleName, rawVehFilename, rawVehicleClass);
-			string carAsset = ResolveCarAsset(rawVehicleName, rawVehFilename, rawVehicleClass);
 			string trackAsset = ResolveTrackAsset(trackName);
 
 			string sessionName = ResolveSessionName(session);
 			string posText = classCars > 0 && classPos > 0 ? $"P{classPos}/{classCars}" : $"P{playerPlace}";
 
-			// Time or lap info
-			string timeOrLap = "";
+			string timeOrLap;
 			bool hasValidTimer = endEt > 0 && endEt < 172800;
 			double timeLeft = hasValidTimer ? endEt - currentEt : 0;
 
@@ -210,7 +351,9 @@ public static class LeMansUltimateProvider
 			{
 				int currentLap = Math.Max(1, playerTotalLaps + 1);
 				int lapsLeft = Math.Max(0, maxLaps - currentLap + 1);
-				timeOrLap = lapsLeft <= 1 ? "Final Lap" : $"Lap {currentLap}/{maxLaps}";
+				timeOrLap = lapsLeft <= 1
+					? "Final Lap"
+					: $"Lap {currentLap}/{maxLaps}";
 			}
 			else if (hasValidTimer && timeLeft > 0)
 			{
@@ -225,24 +368,25 @@ public static class LeMansUltimateProvider
 			snap.Details = $"{sessionName} | {posText} | {timeOrLap}";
 			snap.State = $"Driving {carName} at {trackName}";
 
-			// Dynamic image switching: alternate car and track or keep car large and track small
+			// Same cycle as the LMU RPC app: the large image alternates car (10 s) and track (5 s);
+			// the small image is reserved for driver badges, which the shared memory does not expose.
 			long secondsNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-			bool showTrackLarge = (secondsNow % 15) >= 10 && !string.IsNullOrWhiteSpace(trackAsset);
+			bool hasTrackImage = !string.IsNullOrWhiteSpace(trackAsset) && !string.Equals(trackAsset, MenuLogoAsset, StringComparison.OrdinalIgnoreCase);
+			bool showTrackLarge = hasTrackImage && (secondsNow % (CarSecondsOnScreen + TrackSecondsOnScreen)) >= CarSecondsOnScreen;
 
 			if (showTrackLarge)
 			{
 				snap.LargeImageKey = trackAsset;
 				snap.LargeImageText = trackName;
-				snap.SmallImageKey = carAsset;
-				snap.SmallImageText = carName;
 			}
 			else
 			{
-				snap.LargeImageKey = !string.IsNullOrWhiteSpace(carAsset) ? carAsset : "lmu_logo_default";
+				snap.LargeImageKey = !string.IsNullOrWhiteSpace(carAsset) ? carAsset : FallbackCarAsset;
 				snap.LargeImageText = carName;
-				snap.SmallImageKey = trackAsset;
-				snap.SmallImageText = trackName;
 			}
+
+			snap.SmallImageKey = null;
+			snap.SmallImageText = null;
 
 			snap.Set("car", carName);
 			snap.Set("track", trackName);
@@ -251,11 +395,11 @@ public static class LeMansUltimateProvider
 			snap.Set("class_position", classPos);
 			snap.Set("lap", playerTotalLaps + 1);
 			snap.Set("total_laps", maxLaps);
-			snap.Set("time_left", formatTime(timeLeft));
+			snap.Set("time_left", FormatTime(timeLeft));
 
 			return true;
 		}
-		catch
+		catch (Exception)
 		{
 			Reset();
 			return false;
@@ -276,6 +420,81 @@ public static class LeMansUltimateProvider
 		staleCounter = 0;
 	}
 
+	private static bool OpenSharedMemory()
+	{
+		try
+		{
+			mappedFile = MemoryMappedFile.OpenExisting("LMU_Data", MemoryMappedFileRights.Read);
+		}
+		catch
+		{
+			try
+			{
+				mappedFile = MemoryMappedFile.OpenExisting(@"Local\LMU_Data", MemoryMappedFileRights.Read);
+			}
+			catch
+			{
+				return false;
+			}
+		}
+
+		accessor = mappedFile.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+		return true;
+	}
+
+	private static bool SetMenu(PresenceSnapshot snap)
+	{
+		snap.Details = "In Main Menu";
+		snap.State = null;
+		snap.LargeImageKey = MenuLogoAsset;
+		snap.LargeImageText = GameName;
+		snap.SmallImageKey = null;
+		snap.SmallImageText = null;
+		return true;
+	}
+
+	private static string ReadPlayerVehicleModel(int playerId, string rawEntryName)
+	{
+		try
+		{
+			int active = accessor.ReadByte(TelemetryOffset);
+			int count = Math.Min(active, MaxVehicles);
+			for (int i = 0; i < count; i++)
+			{
+				long telemOffset = TelemInfoBase + ((long)i * TelemStride);
+				if (telemOffset + TelemStride > accessor.Capacity)
+				{
+					break;
+				}
+
+				if (accessor.ReadInt32(telemOffset + OffTelemId) != playerId)
+				{
+					continue;
+				}
+
+				string telemName = ReadFixedString(telemOffset + OffTelemVehicleName, 64);
+				if (!string.Equals(telemName, rawEntryName, StringComparison.Ordinal))
+				{
+					continue;
+				}
+
+				return ReadFixedString(telemOffset + OffTelemVehicleModel, 30);
+			}
+		}
+		catch (Exception)
+		{
+		}
+
+		return "";
+	}
+
+	private static string ReadFixedString(long offset, int length)
+	{
+		byte[] bytes = new byte[length];
+		accessor.ReadArray(offset, bytes, 0, length);
+		return DecodeString(bytes);
+	}
+
 	private static string DecodeString(byte[] bytes)
 	{
 		if (bytes == null || bytes.Length == 0) return "";
@@ -294,7 +513,7 @@ public static class LeMansUltimateProvider
 		return hours > 0 ? $"{hours}:{mins:D2}:{secs:D2}" : $"{mins:D2}:{secs:D2}";
 	}
 
-	private static string formatTime(double seconds)
+	private static string FormatTime(double seconds)
 	{
 		if (seconds <= 0) return "";
 		return FormatClock(seconds);
@@ -322,126 +541,207 @@ public static class LeMansUltimateProvider
 		}
 	}
 
+	private static string StripAccents(string text)
+	{
+		if (string.IsNullOrEmpty(text)) return "";
+		string decomposed = text.Normalize(NormalizationForm.FormD);
+		var sb = new StringBuilder(decomposed.Length);
+		foreach (char c in decomposed)
+		{
+			if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+			{
+				sb.Append(c);
+			}
+		}
+		return sb.ToString().Normalize(NormalizationForm.FormC);
+	}
+
+	private static string NormalizeKey(string text)
+	{
+		return Regex.Replace(StripAccents(text), "\\s+", " ").Trim().ToLowerInvariant();
+	}
+
+	private static string ExtractYear(string entryName)
+	{
+		Match m = YearRegex.Match(entryName ?? "");
+		return m.Success ? m.Groups[1].Value : "";
+	}
+
+	private static void ResolveCar(string model, string year, string entryName, string vehFile, string vehClass, out string asset, out string name)
+	{
+		if (!string.IsNullOrWhiteSpace(model))
+		{
+			string key = NormalizeKey(model);
+			if (TryResolveFromModelTable(key, year, out asset, out name) || TryResolveFromKeywords(key, out asset, out name))
+			{
+				return;
+			}
+
+			asset = FallbackCarAsset;
+			name = model.Trim();
+			return;
+		}
+
+		string fname = (vehFile ?? "").ToLowerInvariant().Replace('\\', '/');
+		if (fname.Length > 0)
+		{
+			foreach (var kv in CarFolderMap)
+			{
+				if (fname.Contains(kv.Key))
+				{
+					asset = kv.Value.Asset;
+					name = kv.Value.Name;
+					return;
+				}
+			}
+		}
+
+		string keyFallback = NormalizeKey($"{entryName} {vehFile}");
+		if (TryResolveFromKeywords(keyFallback, out asset, out name))
+		{
+			return;
+		}
+
+		asset = FallbackCarAsset;
+		name = !string.IsNullOrWhiteSpace(entryName) ? entryName : GameName;
+	}
+
+	private static bool TryResolveFromModelTable(string key, string year, out string asset, out string name)
+	{
+		asset = null;
+		name = null;
+
+		CarEntry entry;
+		if (!ModelTable.TryGetValue(key, out entry) && Encoding.UTF8.GetByteCount(key) >= TruncatedModelLength)
+		{
+			foreach (var kv in ModelTable)
+			{
+				if (kv.Key.StartsWith(key, StringComparison.Ordinal))
+				{
+					entry = kv.Value;
+					break;
+				}
+			}
+		}
+
+		if (entry == null)
+		{
+			return false;
+		}
+
+		asset = entry.Asset;
+		name = entry.Name;
+		string variant;
+		if (entry.YearVariants != null && !string.IsNullOrEmpty(year) && entry.YearVariants.TryGetValue(year, out variant))
+		{
+			asset = variant;
+		}
+		return true;
+	}
+
+	private static bool TryResolveFromKeywords(string key, out string asset, out string name)
+	{
+		foreach (KeywordEntry entry in KeywordFallback)
+		{
+			bool all = true;
+			foreach (string word in entry.Words)
+			{
+				if (!key.Contains(word))
+				{
+					all = false;
+					break;
+				}
+			}
+
+			if (all)
+			{
+				asset = entry.Asset;
+				name = entry.Name;
+				return true;
+			}
+		}
+
+		asset = null;
+		name = null;
+		return false;
+	}
+
 	private static string NormalizeTrackName(string raw)
 	{
 		if (string.IsNullOrWhiteSpace(raw)) return "Le Mans";
 		string s = raw.ToLowerInvariant();
-		if (s.Contains("sarthe") || s.Contains("le mans")) return "Le Mans";
-		if (s.Contains("spa") || s.Contains("francorchamps")) return "Spa-Francorchamps";
-		if (s.Contains("monza")) return "Monza";
-		if (s.Contains("sebring")) return "Sebring";
-		if (s.Contains("bahrain")) return "Bahrain";
-		if (s.Contains("portimao") || s.Contains("algarve")) return "Portimão";
-		if (s.Contains("fuji")) return "Fuji";
-		if (s.Contains("imola") || s.Contains("enzo e dino")) return "Imola";
-		if (s.Contains("cota") || s.Contains("americas")) return "COTA";
-		if (s.Contains("interlagos") || s.Contains("carlos pace")) return "Interlagos";
-		if (s.Contains("qatar") || s.Contains("lusail")) return "Qatar";
-		if (s.Contains("silverstone")) return "Silverstone";
-		if (s.Contains("ricard") || s.Contains("paul ricard")) return "Paul Ricard";
-		if (s.Contains("barcelona") || s.Contains("catalunya")) return "Barcelona";
-		if (s.Contains("daytona")) return "Daytona";
-		if (s.Contains("laguna") || s.Contains("laguna seca")) return "Laguna Seca";
-		if (s.Contains("atlanta") || s.Contains("road atlanta")) return "Road Atlanta";
-		if (s.Contains("long beach")) return "Long Beach";
+		string[][] map =
+		{
+			new[] { "carlos pace", "Interlagos" },
+			new[] { "interlagos", "Interlagos" },
+			new[] { "algarve", "Portimão" },
+			new[] { "portimao", "Portimão" },
+			new[] { "portimão", "Portimão" },
+			new[] { "enzo e dino", "Imola" },
+			new[] { "imola", "Imola" },
+			new[] { "monza", "Monza" },
+			new[] { "sarthe", "Le Mans" },
+			new[] { "le mans", "Le Mans" },
+			new[] { "spa", "Spa-Francorchamps" },
+			new[] { "francorchamps", "Spa-Francorchamps" },
+			new[] { "sebring", "Sebring" },
+			new[] { "bahrain", "Bahrain" },
+			new[] { "fuji", "Fuji" },
+			new[] { "cota", "COTA" },
+			new[] { "americas", "COTA" },
+			new[] { "qatar", "Qatar" },
+			new[] { "lusail", "Qatar" },
+			new[] { "silverstone", "Silverstone" },
+			new[] { "paul ricard", "Paul Ricard" },
+			new[] { "ricard", "Paul Ricard" },
+			new[] { "barcelona", "Barcelona" },
+			new[] { "catalunya", "Barcelona" },
+			new[] { "daytona", "Daytona" },
+			new[] { "laguna seca", "Laguna Seca" },
+			new[] { "laguna", "Laguna Seca" },
+			new[] { "road atlanta", "Road Atlanta" },
+			new[] { "atlanta", "Road Atlanta" },
+			new[] { "long beach", "Long Beach" },
+			new[] { "watkins glen", "Watkins Glen" },
+			new[] { "watkins", "Watkins Glen" },
+			new[] { "indianapolis", "Indianapolis" },
+			new[] { "indy", "Indianapolis" }
+		};
+
+		foreach (string[] pair in map)
+		{
+			if (s.Contains(pair[0]))
+			{
+				return pair[1];
+			}
+		}
+
 		return raw;
 	}
 
 	private static string ResolveTrackAsset(string trackName)
 	{
-		string s = (trackName ?? "").ToLowerInvariant();
-		if (s.Contains("le mans")) return "lemans-sarthe";
-		if (s.Contains("spa")) return "spa";
-		if (s.Contains("monza")) return "monza";
-		if (s.Contains("sebring")) return "sebring";
-		if (s.Contains("bahrain")) return "bahrain";
-		if (s.Contains("portim")) return "portimao";
-		if (s.Contains("fuji")) return "fuji";
-		if (s.Contains("imola")) return "imola";
-		if (s.Contains("cota")) return "cota";
-		if (s.Contains("interlagos")) return "interlagos";
-		if (s.Contains("qatar") || s.Contains("lusail")) return "lusail";
-		if (s.Contains("silverstone")) return "silverstone";
-		if (s.Contains("paul ricard") || s.Contains("ricard")) return "paulricard";
-		if (s.Contains("barcelona")) return "barcelona-catalunya";
-		if (s.Contains("daytona")) return "daytona";
-		if (s.Contains("laguna")) return "laguna_seca";
-		if (s.Contains("road atlanta") || s.Contains("atlanta")) return "roadatlanta";
-		if (s.Contains("long beach")) return "longbeach";
-		return "lmu_logo";
-	}
-
-	private static string ResolveCarAsset(string vehName, string vehFile, string vehClass)
-	{
-		string s = $"{vehName} {vehFile} {vehClass}".ToLowerInvariant();
-		if (s.Contains("valkyrie")) return "car_aston_martin_valkyrie";
-		if (s.Contains("499p")) return "car_ferrari_499p";
-		if (s.Contains("963")) return "car_porsche_963";
-		if (s.Contains("gr010") || s.Contains("tr010")) return "car_toyota_gr010";
-		if (s.Contains("v-series") || s.Contains("cadillac")) return "car_cadillac_v_series_r";
-		if (s.Contains("bmw") && (s.Contains("hybrid") || s.Contains("v8"))) return "car_bmw_m_hybrid_v8";
-		if (s.Contains("a424") || s.Contains("alpine")) return "car_alpine_a424";
-		if (s.Contains("9x8")) return s.Contains("2024") ? "car_peugeot_9x8_2024" : "car_peugeot_9x8";
-		if (s.Contains("sc63") || s.Contains("lamborghini sc")) return "car_lamborghini_sc63";
-		if (s.Contains("glickenhaus") || s.Contains("007")) return "car_glickenhaus_007";
-		if (s.Contains("isotta")) return "car_isotta_fraschini";
-		if (s.Contains("vanwall") || s.Contains("680")) return "car_vanwall_680";
-		if (s.Contains("genesis") || s.Contains("gmr")) return "car_genesis_gmr001";
-		if (s.Contains("296")) return "car_ferrari_296_gt3";
-		if (s.Contains("corvette") && s.Contains("z06")) return "car_corvette_z06_gt3";
-		if (s.Contains("corvette") && s.Contains("c8")) return "car_corvette_c8r_gte";
-		if (s.Contains("mustang")) return "car_ford_mustang_gt3";
-		if (s.Contains("720s") || s.Contains("mclaren")) return "car_mclaren_720s_gt3";
-		if (s.Contains("mercedes") || s.Contains("amg")) return "car_mercedes_amg_gt3";
-		if (s.Contains("m4") || (s.Contains("bmw") && s.Contains("gt3"))) return "car_bmw_m4_gt3";
-		if (s.Contains("vantage") && s.Contains("gte")) return "car_aston_martin_vantage_gte";
-		if (s.Contains("vantage")) return "car_aston_martin_vantage_gt3";
-		if (s.Contains("huracan")) return "car_lamborghini_huracan_gt3";
-		if (s.Contains("lexus") || s.Contains("rcf")) return "car_lexus_rcf_gt3";
-		if (s.Contains("911") && s.Contains("rsr")) return "car_porsche_911_rsr";
-		if (s.Contains("911") || s.Contains("porsche")) return "car_porsche_911_gt3";
-		if (s.Contains("ginetta")) return "car_ginetta_g61";
-		if (s.Contains("ligier")) return "car_ligier_js_p325";
-		if (s.Contains("duqueine")) return "car_duqueine_d09";
-		if (s.Contains("adess")) return "car_adess_03";
-		if (s.Contains("oreca")) return "car_oreca_07_2023";
-		return "lmu_logo_default";
-	}
-
-	private static string ResolveCarName(string vehName, string vehFile, string vehClass)
-	{
-		string s = $"{vehName} {vehFile} {vehClass}".ToLowerInvariant();
-		if (s.Contains("valkyrie")) return "Aston Martin Valkyrie";
-		if (s.Contains("499p")) return "Ferrari 499P";
-		if (s.Contains("963")) return "Porsche 963";
-		if (s.Contains("gr010") || s.Contains("tr010")) return "Toyota GR010";
-		if (s.Contains("v-series") || s.Contains("cadillac")) return "Cadillac V-Series.R";
-		if (s.Contains("bmw") && (s.Contains("hybrid") || s.Contains("v8"))) return "BMW M Hybrid V8";
-		if (s.Contains("a424") || s.Contains("alpine")) return "Alpine A424";
-		if (s.Contains("9x8")) return s.Contains("2024") ? "Peugeot 9X8 2024" : "Peugeot 9X8";
-		if (s.Contains("sc63") || s.Contains("lamborghini sc")) return "Lamborghini SC63";
-		if (s.Contains("glickenhaus") || s.Contains("007")) return "Glickenhaus SCG 007";
-		if (s.Contains("isotta")) return "Isotta Fraschini";
-		if (s.Contains("vanwall") || s.Contains("680")) return "Vanwall Vandervell";
-		if (s.Contains("genesis") || s.Contains("gmr")) return "Genesis GMR-001";
-		if (s.Contains("296")) return "Ferrari 296 LMGT3";
-		if (s.Contains("corvette") && s.Contains("z06")) return "Corvette Z06 GT3.R";
-		if (s.Contains("corvette") && s.Contains("c8")) return "Chevrolet Corvette C8.R";
-		if (s.Contains("mustang")) return "Ford Mustang LMGT3";
-		if (s.Contains("720s") || s.Contains("mclaren")) return "McLaren 720S LMGT3 Evo";
-		if (s.Contains("mercedes") || s.Contains("amg")) return "Mercedes-AMG LMGT3";
-		if (s.Contains("m4") || (s.Contains("bmw") && s.Contains("gt3"))) return "BMW M4 LMGT3";
-		if (s.Contains("vantage") && s.Contains("gte")) return "Aston Martin Vantage GTE";
-		if (s.Contains("vantage")) return "Aston Martin Vantage AMR LMGT3";
-		if (s.Contains("huracan")) return "Lamborghini Huracan GT3";
-		if (s.Contains("lexus") || s.Contains("rcf")) return "Lexus RC F LMGT3";
-		if (s.Contains("911") && s.Contains("rsr")) return "Porsche 911 RSR-19";
-		if (s.Contains("911") || s.Contains("porsche")) return "Porsche 911 GT3 R";
-		if (s.Contains("ginetta")) return "Ginetta G61-LT-P325-Evo";
-		if (s.Contains("ligier")) return "Ligier JS P325";
-		if (s.Contains("duqueine")) return "Duqueine D09 LMP3";
-		if (s.Contains("adess")) return "ADESS AD25 LMP3";
-		if (s.Contains("oreca")) return "Oreca 07 Gibson";
-		return !string.IsNullOrWhiteSpace(vehName) ? vehName : "Le Mans Ultimate";
+		string clean = StripAccents(trackName ?? "").ToLowerInvariant().Replace("'", "");
+		if (clean.Contains("le mans") || clean.Contains("sarthe")) return "lemans-sarthe";
+		if (clean.Contains("spa") || clean.Contains("francorchamps")) return "spa";
+		if (clean.Contains("monza")) return "monza";
+		if (clean.Contains("sebring")) return "sebring";
+		if (clean.Contains("bahrain")) return "bahrain";
+		if (clean.Contains("portimao") || clean.Contains("algarve")) return "portimao";
+		if (clean.Contains("fuji")) return "fuji";
+		if (clean.Contains("imola")) return "imola";
+		if (clean.Contains("cota") || clean.Contains("americas")) return "cota";
+		if (clean.Contains("interlagos") || clean.Contains("carlos pace")) return "interlagos";
+		if (clean.Contains("qatar") || clean.Contains("lusail")) return "lusail";
+		if (clean.Contains("silverstone")) return "silverstone";
+		if (clean.Contains("ricard")) return "paulricard";
+		if (clean.Contains("barcelona") || clean.Contains("catalunya")) return "barcelona-catalunya";
+		if (clean.Contains("daytona")) return "daytona";
+		if (clean.Contains("laguna")) return "laguna_seca";
+		if (clean.Contains("atlanta")) return "roadatlanta";
+		if (clean.Contains("long beach")) return "longbeach";
+		if (clean.Contains("watkins")) return "watkins_glen";
+		if (clean.Contains("indianapolis") || clean.Contains("indy")) return "indianapolis_road";
+		return null;
 	}
 }
