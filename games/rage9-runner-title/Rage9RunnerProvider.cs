@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using MultiPresenceProfiles.Common;
@@ -11,7 +12,7 @@ namespace MultiPresenceProfiles.Games.Rage9RunnerTitle;
 
 public static class Rage9RunnerProvider
 {
-	public const string ProfileVersion = "v3";
+	public const string ProfileVersion = "v4";
 	public const string CanonicalGameName = "Rage9 Runner Title";
 
 	public static readonly string[] KnownRunnerProcesses =
@@ -45,8 +46,7 @@ public static class Rage9RunnerProvider
 	private const string CTextPoolPattern = "56 48 83 EC 20 89 CE 48 8D 0D ?? ?? ?? ?? 89 F2 E8 ?? ?? ?? ?? 84 C0 74 24 48 8D 0D";
 	private const string InteriorPlacePattern = "8B 05 ?? ?? ?? ?? 89 02 8B 05 ?? ?? ?? ?? 41 89 00 C3 CC CC CC CC CC CC CC CC CC CC CC CC CC CC 8B 41 20 89 02 8B 41 24 41 89 00 C3";
 	private const string HudAreaNamePattern = "56 57 48 83 EC 38 48 89 CF 48 8D 05 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? E8 FD 1A 00 00 B9 D0 04 00 00";
-	// No StoryProgress / StatsMgr patterns: their only consumers (story % display and the
-	// shared-stats export) are intentionally not part of v3, so the patterns stay out too.
+	private const string StoryProgressPattern = "C5 FA 11 05 ?? ?? ?? ?? C5 FA 10 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 34 48 8D 0D";
 
 	// Runner main-module AOB for live pipeline compilation & cache loading counters
 	private const string RunnerPipelinePattern = "48 8B 05 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 45 31 E4 48 89 5D ?? 48 29 D9 BB 00 00 00 00 48 0F 43 D9 48 89 5D ?? 48 8B 15 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ??";
@@ -164,6 +164,7 @@ public static class Rage9RunnerProvider
 	private static ulong cachedRadioMgrPtrAddr;
 	private static ulong cachedEntityMgrPtrAddr;
 	private static ulong cachedMissionContentIdAddr;
+	private static ulong cachedStoryProgressAddr;
 	private static ulong cachedMissionPlaythroughAddr;
 	private static bool scannedRunnerPipelines;
 	private static ulong cachedPipelineRemainingAddr;
@@ -501,6 +502,10 @@ public static class Rage9RunnerProvider
 			snap.Set("mission", missionName ?? "");
 			snap.Set("mission_hash", missionHash != 0 ? $"0x{missionHash:X8}" : "");
 			snap.Set("wanted", isWanted ? "1" : "0");
+            if (TryReadStoryProgress(mem, out float progress))
+            {
+                snap.Set("story_progress", progress.ToString("0.0", CultureInfo.InvariantCulture) + "%");
+            }
 			return true;
 		}
 		catch
@@ -515,6 +520,7 @@ public static class Rage9RunnerProvider
 		cachedRadioMgrPtrAddr = 0;
 		cachedEntityMgrPtrAddr = 0;
 		cachedMissionContentIdAddr = 0;
+		cachedStoryProgressAddr = 0;
 		cachedMissionPlaythroughAddr = 0;
 		scannedRunnerPipelines = false;
 		cachedPipelineRemainingAddr = 0;
@@ -705,7 +711,15 @@ public static class Rage9RunnerProvider
 			cachedMissionContentIdAddr = (ulong)((long)(missionMatch + 14) + contentDisp);
 		}
 
-		ulong activeMissionMatch = FindSignatureInRange(mem, scanStart, scanLen, ActiveMissionPattern);
+		ulong progressMatch = FindSignatureInRange(mem, scanStart, scanLen, StoryProgressPattern);
+        if (progressMatch != 0 && TryReadValue(mem, progressMatch + 4, out int progressDisplacement))
+        {
+            long address = (long)(progressMatch + 8) + progressDisplacement;
+            if (address >= (long)modBase && (ulong)address - modBase <= (ulong)modSize - sizeof(float))
+                cachedStoryProgressAddr = (ulong)address;
+        }
+
+        ulong activeMissionMatch = FindSignatureInRange(mem, scanStart, scanLen, ActiveMissionPattern);
 		if (activeMissionMatch != 0 && TryReadValue(mem, activeMissionMatch + 36, out int amDisp))
 		{
 			cachedActiveMissionBaseAddr = (ulong)((long)(activeMissionMatch + 40) + amDisp);
@@ -730,12 +744,88 @@ public static class Rage9RunnerProvider
 			cachedHudAreaHashAddr = hudMgrBase + 0x2B0UL;
 		}
 	}
+    private static bool TryReadStoryProgress(IMemoryAccessor mem, out float percent)
+    {
+        percent = 0;
+        if (cachedStoryProgressAddr == 0 ||
+            !TryReadValue(mem, cachedStoryProgressAddr, out float value) ||
+            float.IsNaN(value) || float.IsInfinity(value) || value < 0 || value > 100.5f)
+            return false;
+
+        percent = Math.Min(100f, value);
+        return true;
+    }
+
+    [DataContract]
+    private sealed class PrewarmProgress
+    {
+        [DataMember(Name = "pid")] public int ProcessId { get; set; }
+        [DataMember(Name = "phase")] public string Phase { get; set; }
+        [DataMember(Name = "message")] public string Message { get; set; }
+        [DataMember(Name = "done")] public ulong Done { get; set; }
+        [DataMember(Name = "total")] public ulong Total { get; set; }
+    }
+
+    private static bool TryReadPrewarmProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
+    {
+        done = remaining = total = 0;
+        kind = CompileKind.None;
+        string logsDir = GetRunnerLogsDirectory(proc, IntPtr.Zero);
+        if (string.IsNullOrWhiteSpace(logsDir)) return false;
+
+        try
+        {
+            string path = Path.Combine(logsDir, "prewarm-progress.json");
+            if (!File.Exists(path)) return false;
+            DateTime writeUtc = File.GetLastWriteTimeUtc(path);
+            DateTime now = DateTime.UtcNow;
+            if (writeUtc > now.AddSeconds(5) || now - writeUtc > TimeSpan.FromSeconds(25) ||
+                (proc != null && writeUtc < proc.StartTime.ToUniversalTime().AddSeconds(-5))) return false;
+
+            string json = ReadFileSliceShared(path, fromEnd: false, maxBytes: 4096);
+            var progress = JsonHelper.Deserialize<PrewarmProgress>(json);
+            if (progress == null || (proc != null && progress.ProcessId > 0 && progress.ProcessId != proc.Id))
+                return false;
+
+            string phase = progress.Phase ?? "";
+            string message = progress.Message ?? "";
+            if (progress.Total > 5000000 || progress.Done > 5000000 ||
+                (progress.Total > 0 && progress.Done >= progress.Total)) return false;
+
+            if (phase.IndexOf("cache", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                phase.IndexOf("load", StringComparison.OrdinalIgnoreCase) >= 0)
+                kind = CompileKind.LoadingPipelines;
+            else if (phase.IndexOf("warm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                phase.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("warming", StringComparison.OrdinalIgnoreCase) >= 0)
+                kind = CompileKind.CompilingShaders;
+            else if (phase.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0)
+                kind = CompileKind.CompilingPipelines;
+            else
+                return false;
+
+            done = progress.Done;
+            total = progress.Total;
+            remaining = total > done ? total - done : 0;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+            ex is SerializationException || ex is InvalidOperationException || ex is ArgumentException)
+        {
+            return false;
+        }
+    }
+
 	private static bool TryReadPipelineProgress(IMemoryAccessor mem, Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
 	{
 		done = 0;
 		remaining = 0;
 		total = 0;
 		kind = CompileKind.None;
+
+		if (TryReadPrewarmProgress(proc, out done, out remaining, out total, out kind))
+			return true;
 
 		if (TryReadPrepareLogShaderProgress(proc, out done, out remaining, out total))
 		{

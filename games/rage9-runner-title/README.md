@@ -1,6 +1,6 @@
-# RAGE 9 Console Runner Title (v3)
+# RAGE 9 Console Runner Title (v4)
 
-- **Version**: `v3`
+- **Version**: `v4`
 - **Host runners**: `doomsday.exe`, `larp.exe`, `larp-amd.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
 - **Method**: Runner-agnostic guest PE discovery (PEB `InLoadOrderModuleList` + manual `VirtualAlloc` PE header probing + ASLR relocation log fallback) + RIP-relative AOB signatures inside `.text`
 
@@ -35,3 +35,8 @@ Raw hashes are also exposed on `PresenceSnapshot.Tokens` (`region_hash`, `radio_
 - Radio track info: current song and artist with rotation; radio is hidden when off, and suppressed during missions.
 - Random events shown with their own name.
 - Pipeline progress split into Compiling / Loading / Compiling shaders, with log readers for prepare, launcher and play logs.
+
+## Changes in v4
+
+- Reads and validates story completion percentage via a RIP-relative signature, exposed as `story_progress`.
+- Reads recent `prewarm-progress.json` records, checks their process and timestamp, and distinguishes shader compilation from pipeline compilation and cache loading.
