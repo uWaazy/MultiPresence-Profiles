@@ -175,7 +175,7 @@ public static class Rage9RunnerProvider
 	private static ulong pipelineCompiledBaseline;
 	private static ulong pipelineCachedBaseline;
 	private static string cachedRunnerLogsDir;
-	private static bool resolvedRunnerLogsDir;
+	private static DateTime nextRunnerLogsRetryUtc;
 	private static DateTime nextRunnerLogPollUtc = DateTime.MinValue;
 	private static bool cachedLogCompiling;
 	private static bool cachedLogLoadingCache;
@@ -531,7 +531,7 @@ public static class Rage9RunnerProvider
 		pipelineCompiledBaseline = 0;
 		pipelineCachedBaseline = 0;
 		cachedRunnerLogsDir = null;
-		resolvedRunnerLogsDir = false;
+		nextRunnerLogsRetryUtc = DateTime.MinValue;
 		nextRunnerLogPollUtc = DateTime.MinValue;
 		cachedLogCompiling = false;
 		cachedLogLoadingCache = false;
@@ -2225,12 +2225,14 @@ public static class Rage9RunnerProvider
 
 	private static string GetRunnerLogsDirectory(Process proc, IntPtr existingHandle)
 	{
-		if (resolvedRunnerLogsDir)
-		{
-			return cachedRunnerLogsDir;
-		}
+		if (!string.IsNullOrWhiteSpace(cachedRunnerLogsDir) && Directory.Exists(cachedRunnerLogsDir))
+            return cachedRunnerLogsDir;
 
-		resolvedRunnerLogsDir = true;
+        if (proc == null || DateTime.UtcNow < nextRunnerLogsRetryUtc)
+            return null;
+
+        cachedRunnerLogsDir = null;
+        nextRunnerLogsRetryUtc = DateTime.UtcNow.AddSeconds(5);
 
 		string procPath = null;
 		if (existingHandle != IntPtr.Zero)
