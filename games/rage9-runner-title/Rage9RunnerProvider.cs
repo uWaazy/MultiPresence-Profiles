@@ -12,14 +12,26 @@ namespace MultiPresenceProfiles.Games.Rage9RunnerTitle;
 
 public static class Rage9RunnerProvider
 {
-	public const string ProfileVersion = "v4";
+	public const string ProfileVersion = "v4.1";
 	public const string CanonicalGameName = "Rage9 Runner Title";
 
 	public static readonly string[] KnownRunnerProcesses =
 	{
 		"doomsday",
+		"clancy",
+		"vodka",
+		"vodka-rdna",
+		"vodka-continued",
+		"tequila",
+		"tequila-native",
 		"larp",
+		"larp-znver5",
+		"larp-bench",
+		"larp-diag",
 		"larp-amd",
+		"larp-neo",
+		"larp-city",
+		"larp-nvidia",
 		"darner",
 		"foxhound",
 		"victory",
@@ -31,7 +43,15 @@ public static class Rage9RunnerProvider
 		"cnf",
 		"kelvaroq",
 		"xcl",
-		"xwine1"
+		"xwine1",
+		"pengvin",
+		"bogdy",
+		"victory-bogdy",
+		"victory-suspect",
+		"suspect",
+		"coroq-engine",
+		"coroq",
+		"jaxe"
 	};
 
 	private const int MinGuestImageBytes = 100 * 1024 * 1024;
@@ -213,7 +233,8 @@ public static class Rage9RunnerProvider
 		None = 0,
 		CompilingPipelines = 1,
 		LoadingPipelines = 2,
-		CompilingShaders = 3
+		CompilingShaders = 3,
+		PreparingTextures = 4
 	}
 
 	private static readonly Regex CustomRadioTunedRegex = new Regex(
@@ -232,7 +253,7 @@ public static class Rage9RunnerProvider
 		@"(\d+)\s+translated\s+of\s+(\d+)",
 		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 	private static readonly Regex GenericRatioProgressRegex = new Regex(
-		@"(\d+)\s*(?:/|\bof\b|\bde\b)\s*(\d+)",
+		@"(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:/|\bof\b|\bde\b)\s*(\d{1,3}(?:[.,]\d{3})+|\d+)",
 		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
 	public static bool Read(IMemoryAccessor mem, PresenceSnapshot snap, string lang = "en")
@@ -587,6 +608,10 @@ public static class Rage9RunnerProvider
 				label = isPt ? "Carregando pipelines" : "Loading pipelines";
 				modeTag = "cache";
 				break;
+			case CompileKind.PreparingTextures:
+				label = isPt ? "Preparando texturas" : "Preparing textures";
+				modeTag = "textures";
+				break;
 			default:
 				label = isPt ? "Compilando pipelines" : "Compiling pipelines";
 				modeTag = "compile";
@@ -612,13 +637,48 @@ public static class Rage9RunnerProvider
 
 		nextRunnerPipelineScanUtc = DateTime.UtcNow.AddSeconds(5);
 
-		if (!TryGetMainModuleBounds(proc, out ulong mainBase, out int mainSize))
+		ulong match = 0;
+		if (TryGetMainModuleBounds(proc, out ulong mainBase, out int mainSize))
 		{
-			return;
+			ulong scanLen = (ulong)Math.Min(mainSize, 24 * 1024 * 1024);
+			match = FindSignatureInRange(mem, mainBase, scanLen, RunnerPipelinePattern);
 		}
 
-		ulong scanLen = (ulong)Math.Min(mainSize, 24 * 1024 * 1024);
-		ulong match = FindSignatureInRange(mem, mainBase, scanLen, RunnerPipelinePattern);
+		if (match == 0 && proc != null)
+		{
+			IntPtr hProc = Wow64MemoryHelper.OpenProcess(0x0410, false, proc.Id);
+			if (hProc != IntPtr.Zero && hProc != new IntPtr(-1))
+			{
+				try
+				{
+					foreach (string modName in Wow64MemoryHelper.Get64BitModuleNames(hProc))
+					{
+						if (string.IsNullOrWhiteSpace(modName)
+							|| !modName.StartsWith("larp_runtime", StringComparison.OrdinalIgnoreCase)
+							|| !modName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+						{
+							continue;
+						}
+
+						if (Wow64MemoryHelper.Get64BitModuleByName(hProc, modName, out ulong modBase, out int modSize, out _)
+							&& modBase != 0 && modSize > 0)
+						{
+							ulong modScanLen = (ulong)Math.Min(modSize, 24 * 1024 * 1024);
+							match = FindSignatureInRange(mem, modBase, modScanLen, RunnerPipelinePattern);
+							if (match != 0)
+							{
+								break;
+							}
+						}
+					}
+				}
+				finally
+				{
+					Wow64MemoryHelper.CloseHandle(hProc);
+				}
+			}
+		}
+
 		if (match == 0)
 		{
 			return;
@@ -784,7 +844,7 @@ public static class Rage9RunnerProvider
 
             string json = ReadFileSliceShared(path, fromEnd: false, maxBytes: 4096);
             var progress = JsonHelper.Deserialize<PrewarmProgress>(json);
-            if (progress == null || (proc != null && progress.ProcessId > 0 && progress.ProcessId != proc.Id))
+            if (progress == null || (proc != null && progress.ProcessId > 0 && progress.ProcessId != proc.Id && !IsPidInSameRunnerDirectory(progress.ProcessId, logsDir)))
                 return false;
 
             string phase = progress.Phase ?? "";
@@ -797,8 +857,14 @@ public static class Rage9RunnerProvider
                 kind = CompileKind.LoadingPipelines;
             else if (phase.IndexOf("warm", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 phase.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                message.IndexOf("warming", StringComparison.OrdinalIgnoreCase) >= 0)
+                message.IndexOf("warming", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0)
                 kind = CompileKind.CompilingShaders;
+            else if (phase.IndexOf("texture", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                phase.IndexOf("bake", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("texture", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("textura", StringComparison.OrdinalIgnoreCase) >= 0)
+                kind = CompileKind.PreparingTextures;
             else if (phase.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 message.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0)
                 kind = CompileKind.CompilingPipelines;
@@ -897,6 +963,11 @@ public static class Rage9RunnerProvider
 	private static bool TryReadFallbackCompileProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
 	{
 		if (TryReadPlayLogProgress(proc, out done, out remaining, out total, out kind))
+		{
+			return true;
+		}
+
+		if (TryReadNativeSetupOrStartupLogProgress(proc, out done, out remaining, out total, out kind))
 		{
 			return true;
 		}
@@ -1174,28 +1245,148 @@ public static class Rage9RunnerProvider
 			&& title.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) < 0;
 	}
 
+	private static bool TryParseFormattedUlong(string raw, out ulong value)
+	{
+		value = 0;
+		if (string.IsNullOrWhiteSpace(raw)) return false;
+		return ulong.TryParse(raw.Replace(",", "").Replace(".", ""), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+	}
+
+	private static bool IsPidInSameRunnerDirectory(int targetPid, string logsDir)
+	{
+		try
+		{
+			string runnerRoot = !string.IsNullOrWhiteSpace(logsDir) ? Directory.GetParent(logsDir)?.FullName : null;
+			if (string.IsNullOrWhiteSpace(runnerRoot)) return false;
+
+			string targetPath = null;
+			IntPtr handle = Wow64MemoryHelper.OpenProcess(0x0410, false, targetPid);
+			if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+			{
+				try { targetPath = Wow64MemoryHelper.GetProcessImagePath(handle); }
+				finally { Wow64MemoryHelper.CloseHandle(handle); }
+			}
+			if (string.IsNullOrWhiteSpace(targetPath))
+			{
+				try { using (Process other = Process.GetProcessById(targetPid)) { targetPath = other.MainModule?.FileName; } }
+				catch (ArgumentException) { return true; }
+				catch { return false; }
+			}
+			if (string.IsNullOrWhiteSpace(targetPath)) return false;
+
+			string normRoot = runnerRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+			string targetDir = (Path.GetDirectoryName(targetPath) ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+			return targetDir.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase) || normRoot.StartsWith(targetDir, StringComparison.OrdinalIgnoreCase);
+		}
+		catch { return false; }
+	}
+
+	private static bool TryReadNativeSetupOrStartupLogProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
+	{
+		done = 0; remaining = 0; total = 0; kind = CompileKind.None;
+		string logsDir = GetRunnerLogsDirectory(proc, IntPtr.Zero);
+		string runnerRoot = !string.IsNullOrWhiteSpace(logsDir) ? Directory.GetParent(logsDir)?.FullName : null;
+		if (string.IsNullOrWhiteSpace(logsDir) && string.IsNullOrWhiteSpace(runnerRoot)) return false;
+
+		var candidates = new List<string>(3);
+		if (!string.IsNullOrWhiteSpace(logsDir))
+		{
+			candidates.Add(Path.Combine(logsDir, "native-setup.log"));
+			candidates.Add(Path.Combine(logsDir, "larp-startup.log"));
+		}
+		if (!string.IsNullOrWhiteSpace(runnerRoot))
+			candidates.Add(Path.Combine(runnerRoot, "larp-startup.log"));
+
+		string newestPath = null;
+		DateTime newestWriteUtc = DateTime.MinValue;
+		DateTime nowUtc = DateTime.UtcNow;
+		foreach (string candidate in candidates)
+		{
+			try
+			{
+				if (!File.Exists(candidate)) continue;
+				DateTime writeUtc = File.GetLastWriteTimeUtc(candidate);
+				if (nowUtc - writeUtc > TimeSpan.FromSeconds(25)) continue;
+				if (writeUtc > newestWriteUtc) { newestWriteUtc = writeUtc; newestPath = candidate; }
+			}
+			catch { }
+		}
+		if (string.IsNullOrWhiteSpace(newestPath)) return false;
+
+		string tail = ReadFileSliceShared(newestPath, fromEnd: true, maxBytes: 16384);
+		if (string.IsNullOrWhiteSpace(tail)) return false;
+
+		string[] lines = tail.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+		for (int i = lines.Length - 1; i >= Math.Max(0, lines.Length - 20); i--)
+		{
+			string line = lines[i].Trim();
+			if (string.IsNullOrEmpty(line)) continue;
+			if (i >= lines.Length - 2
+				&& (line.IndexOf("launching game", StringComparison.OrdinalIgnoreCase) >= 0
+					|| line.IndexOf("setup complete", StringComparison.OrdinalIgnoreCase) >= 0
+					|| line.IndexOf("bake complete", StringComparison.OrdinalIgnoreCase) >= 0
+					|| line.IndexOf("prewarm complete", StringComparison.OrdinalIgnoreCase) >= 0))
+				return false;
+
+			bool hasTexture = line.IndexOf("texture", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("textura", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("texpack", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("larp-baker", StringComparison.OrdinalIgnoreCase) >= 0;
+			bool hasShader = line.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("prewarm", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("warming", StringComparison.OrdinalIgnoreCase) >= 0;
+			bool hasPipeline = line.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("pso", StringComparison.OrdinalIgnoreCase) >= 0;
+			bool hasBake = line.IndexOf("baking", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("bake", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("convert", StringComparison.OrdinalIgnoreCase) >= 0;
+			if (!hasTexture && !hasShader && !hasPipeline && !hasBake) continue;
+
+			Match ratio = GenericRatioProgressRegex.Match(line);
+			if (ratio.Success
+				&& TryParseFormattedUlong(ratio.Groups[1].Value, out ulong parsedDone)
+				&& TryParseFormattedUlong(ratio.Groups[2].Value, out ulong parsedTotal)
+				&& parsedTotal >= 2UL && parsedTotal <= 5_000_000UL && parsedDone < parsedTotal)
+			{
+				done = parsedDone; total = parsedTotal; remaining = parsedTotal - parsedDone;
+			}
+			else if (ratio.Success
+				&& TryParseFormattedUlong(ratio.Groups[1].Value, out ulong eqDone)
+				&& TryParseFormattedUlong(ratio.Groups[2].Value, out ulong eqTotal)
+				&& eqTotal >= 2UL && eqDone >= eqTotal)
+			{
+				return false;
+			}
+
+			if (hasTexture && !hasShader && !hasPipeline) { kind = CompileKind.PreparingTextures; return true; }
+			if (hasShader && !hasPipeline) { kind = CompileKind.CompilingShaders; return true; }
+			bool isLoading = line.IndexOf("load", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("carreg", StringComparison.OrdinalIgnoreCase) >= 0
+				|| line.IndexOf("cache", StringComparison.OrdinalIgnoreCase) >= 0;
+			kind = isLoading ? CompileKind.LoadingPipelines : CompileKind.CompilingPipelines;
+			return true;
+		}
+		return false;
+	}
+
 	private static bool TryReadWindowTitleCompileProgress(Process proc, out ulong done, out ulong remaining, out ulong total, out CompileKind kind)
 	{
-		done = 0;
-		remaining = 0;
-		total = 0;
-		kind = CompileKind.None;
-
+		done = 0; remaining = 0; total = 0; kind = CompileKind.None;
 		string title = TryGetMainWindowTitle(proc);
-		if (string.IsNullOrWhiteSpace(title))
-		{
-			return false;
-		}
+		if (string.IsNullOrWhiteSpace(title)) return false;
 
 		bool hasShader = title.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0;
 		bool hasPipeline = title.IndexOf("pipeline", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("pso", StringComparison.OrdinalIgnoreCase) >= 0;
-		if (!hasShader && !hasPipeline)
-		{
-			return false;
-		}
+		bool hasTexture = title.IndexOf("texture", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("textura", StringComparison.OrdinalIgnoreCase) >= 0;
+		bool hasPrewarm = title.IndexOf("prewarm", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("warming", StringComparison.OrdinalIgnoreCase) >= 0;
+		bool hasBake = title.IndexOf("baking", StringComparison.OrdinalIgnoreCase) >= 0;
+		if (!hasShader && !hasPipeline && !hasTexture && !hasPrewarm && !hasBake) return false;
 
-		bool hasActionVerb = title.IndexOf("compil", StringComparison.OrdinalIgnoreCase) >= 0
+		bool hasActionVerb = hasPrewarm || hasBake
+			|| title.IndexOf("compil", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("prepar", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("build", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("load", StringComparison.OrdinalIgnoreCase) >= 0
@@ -1203,32 +1394,23 @@ public static class Rage9RunnerProvider
 			|| title.IndexOf("translat", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("traduz", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("warm", StringComparison.OrdinalIgnoreCase) >= 0
+			|| title.IndexOf("bake", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("cria", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("gera", StringComparison.OrdinalIgnoreCase) >= 0;
+		if (!hasActionVerb) return false;
 
-		if (!hasActionVerb)
-		{
-			return false;
-		}
-
+		ulong minTotal = (hasTexture || hasBake) ? 2UL : 10UL;
 		Match ratio = GenericRatioProgressRegex.Match(title);
 		if (ratio.Success
-			&& ulong.TryParse(ratio.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedDone)
-			&& ulong.TryParse(ratio.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsedTotal)
-			&& parsedTotal >= 10UL
-			&& parsedTotal <= 5_000_000UL
-			&& parsedDone <= parsedTotal)
+			&& TryParseFormattedUlong(ratio.Groups[1].Value, out ulong parsedDone)
+			&& TryParseFormattedUlong(ratio.Groups[2].Value, out ulong parsedTotal)
+			&& parsedTotal >= minTotal && parsedTotal <= 5_000_000UL && parsedDone <= parsedTotal)
 		{
-			done = parsedDone;
-			total = parsedTotal;
-			remaining = parsedTotal - parsedDone;
+			done = parsedDone; total = parsedTotal; remaining = parsedTotal - parsedDone;
 		}
 
-		if (hasShader && !hasPipeline)
-		{
-			kind = CompileKind.CompilingShaders;
-			return true;
-		}
+		if (hasTexture && !hasShader && !hasPipeline) { kind = CompileKind.PreparingTextures; return true; }
+		if ((hasShader || hasPrewarm || hasBake) && !hasPipeline) { kind = CompileKind.CompilingShaders; return true; }
 
 		bool isLoading = title.IndexOf("load", StringComparison.OrdinalIgnoreCase) >= 0
 			|| title.IndexOf("carreg", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -2283,6 +2465,17 @@ public static class Rage9RunnerProvider
 				{
 					cachedRunnerLogsDir = candidate;
 					return cachedRunnerLogsDir;
+				}
+
+				DirectoryInfo grandParent = parent.Parent;
+				if (grandParent != null)
+				{
+					candidate = Path.Combine(grandParent.FullName, "logs");
+					if (Directory.Exists(candidate))
+					{
+						cachedRunnerLogsDir = candidate;
+						return cachedRunnerLogsDir;
+					}
 				}
 			}
 		}

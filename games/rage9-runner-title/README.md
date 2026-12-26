@@ -1,7 +1,12 @@
-# RAGE 9 Console Runner Title (v4)
+# RAGE 9 Console Runner Title (v4.1)
 
-- **Version**: `v4`
-- **Host runners**: `doomsday.exe`, `larp.exe`, `larp-amd.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
+- **Version**: `v4.1`
+- **Top-ranked supported ports**:
+  - **LarpMoreBetter (0.9.0+ Moonshot)**: `larp.exe`, `larp-znver5.exe`, `larp-bench.exe`, `larp-diag.exe`, `larp-amd.exe`, `larp-neo.exe`, `larp-city.exe`, `larp-nvidia.exe` (including `tools\larp_runtime*.dll` runtime counters & texture/shader bake logs)
+  - **Tequila** *(VODKA successor)*: `tequila.exe`, `tequila-native.exe`
+  - **VODKA / VODKA Continued**: `vodka.exe`, `vodka-rdna.exe`, `vodka-continued.exe`
+  - **Clancy / PengVIn / VIctory / coroq / jaxe**: `clancy.exe`, `pengvin.exe`, `bogdy.exe`, `victory-bogdy.exe`, `victory-suspect.exe`, `suspect.exe`, `coroq-engine.exe`, `coroq.exe`, `jaxe.exe`
+- **Other supported host runners**: `doomsday.exe`, `darner.exe`, `foxhound.exe`, `victory.exe`, `ReVictory.exe`, `ReVictory-RDNA3.exe`, `leila.exe`, `MiniXS.exe`, `mandy.exe`, `cnf.exe`, `kelvaroq.exe`, `xcl.exe`, `xwine1.exe`, or any compatible PC runner loading a large (`>= 100 MB`) 64-bit guest PE image
 - **Method**: Runner-agnostic guest PE discovery (PEB `InLoadOrderModuleList` + manual `VirtualAlloc` PE header probing + ASLR relocation log fallback) + RIP-relative AOB signatures inside `.text`
 
 ## Architecture
@@ -40,3 +45,11 @@ Raw hashes are also exposed on `PresenceSnapshot.Tokens` (`region_hash`, `radio_
 
 - Reads and validates story completion percentage via a RIP-relative signature, exposed as `story_progress`.
 - Reads recent `prewarm-progress.json` records, checks their process and timestamp, and distinguishes shader compilation from pipeline compilation and cache loading.
+
+## Changes in v4.1
+
+- Added top-ranked PortWatch / XSEmu runner executables: **Tequila** (`tequila.exe`, `tequila-native.exe`), **VODKA Continued** (`vodka-continued.exe`, `vodka-rdna.exe`), **LarpMoreBetter 0.9.0+ Moonshot** variants, **Clancy**, **PengVIn**, **VIctory Bogdy**, **VIctory Suspect**, **coroq**, and **jaxe**.
+- Extended `RunnerPipelinePattern` AOB scanning to loaded `larp_runtime*.dll` modules (`larp_runtime.dll`, `larp_runtime_znver5.dll`) for LarpMoreBetter 0.9.0+.
+- Improved `logs\prewarm-progress.json` matching to accept parent/child helper PIDs within the same runner directory and expanded `logs\` lookup up to grandparent directories (`bin\`, `tools\`).
+- Added shared read-only fallback for `logs\native-setup.log` and `larp-startup.log`, including texture pack baking/preparation (`Preparing textures`) status.
+- Updated ratio/title parsing to support thousands separators (`319 / 25,707`, `319 / 25.707`) and `baking`, `prewarm`, `warming`, and `texture`/`textura` terms.
